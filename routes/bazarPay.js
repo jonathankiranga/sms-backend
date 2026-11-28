@@ -592,7 +592,10 @@ router.post('/pay-selected-subscriptions', async (req, res) => {
         `SELECT COUNT(*) AS cnt FROM student_parent_map spm JOIN students s ON spm.student_id = s.student_id WHERE spm.parent_phone = ? AND s.school_id = ? AND s.enrollment_status = 'Active'`,
         [phone, school_id]
       );
-      const childCount = childRows[0]?.cnt || 1;
+      const childCount = Number(childRows[0]?.cnt || 0);
+      if (childCount <= 0) {
+        return res.status(400).json({ error: `Selected parent ${phone} has no active children at this school` });
+      }
       const amount = pricePerChild * childCount;
       parentDetails.push({ phone, childCount, amount });
     }
