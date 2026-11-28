@@ -859,7 +859,7 @@ router.get('/payment-status', requireParentSession, wrap(async (req, res) => {
   const phone = rawPhone ? normalizePhone(rawPhone) : null;
 
   // 1. Check payment_ledger — matches individual parent upgrade STK
-  //    (student_reference is set to CheckoutRequestID after the STK push)
+  //    (checkout_request_id is set from the Daraja STK response)
   const parentPaymentScope = req.parentAccountId
     ? 'parent_phone IN (SELECT parent_phone FROM parent_profiles WHERE parent_account_id = ?)'
     : 'parent_phone = ?';
@@ -868,9 +868,9 @@ router.get('/payment-status', requireParentSession, wrap(async (req, res) => {
   const parentProfileScopeValue = req.parentAccountId || phone || req.parentPhone;
   const [rows] = await req.db.execute(
     `SELECT notes, transaction_reference, amount FROM payment_ledger
-     WHERE ${parentPaymentScope} AND (student_reference = ? OR transaction_reference = ?)
+     WHERE ${parentPaymentScope} AND (checkout_request_id = ? OR student_reference = ? OR transaction_reference = ?)
      ORDER BY logged_at DESC LIMIT 1`,
-    [parentPaymentScopeValue, checkout_request_id || '', checkout_request_id || '']
+    [parentPaymentScopeValue, checkout_request_id || '', checkout_request_id || '', checkout_request_id || '']
   );
 
   if (rows.length > 0 && rows[0].notes === 'STK_PAID_UNAPPLIED') {
