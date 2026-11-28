@@ -1,4 +1,5 @@
 ﻿const express = require('express');
+const { getPremiumPrice } = require('../lib/premium-pricing');
 const crypto = require('crypto');
 const { generateUniqueId, nextTeacherId } = require('../lib/ids');
 const router = express.Router();
@@ -324,8 +325,7 @@ router.post('/schools/:id/premium/pay', async (req, res) => {
     );
     const unpaid = (parents || []).filter(p => !active.has(p.parent_phone));
     if (unpaid.length === 0) return res.json({ response_code: '1', message: 'No unpaid parents found' });
-    const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-    const price = parseInt(setting[0]?.setting_value || '100');
+    const price = await getPremiumPrice(req.db);
     const totalStudents = unpaid.reduce((sum, p) => sum + (Number(p.child_count) || 1), 0);
     const totalAmount = unpaid.reduce((sum, p) => sum + ((Number(p.child_count) || 1) * price), 0);
     const [result] = await req.db.execute(
@@ -724,8 +724,7 @@ router.get('/schools/:id/details', async (req, res) => {
     if (!activeTermsByPhone[s.parent_phone]) activeTermsByPhone[s.parent_phone] = [];
     if (!activeTermsByPhone[s.parent_phone].includes(s.term)) activeTermsByPhone[s.parent_phone].push(s.term);
   }
-  const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-  const pricePerChild = parseInt(setting[0]?.setting_value || '100');
+  const pricePerChild = await getPremiumPrice(req.db);
   const parentSummary = parents.map(p => {
     const activeFromProfile = p.is_premium && (!p.premium_expires_at || new Date(p.premium_expires_at) > new Date());
     const paidTerms = activeTermsByPhone[p.parent_phone] || [];
