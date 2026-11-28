@@ -348,8 +348,8 @@ router.post('/schools/:id/premium/pay', async (req, res) => {
       return res.status(502).json({ error: e.message || 'M-Pesa STK push failed' });
     }
     await req.db.execute('UPDATE premium_bulk_payments SET transaction_reference = ? WHERE payment_id = ?', [reference, result.insertId]);
-    if (stk.ResponseCode === '0') {
-      await req.db.execute('UPDATE premium_bulk_payments SET checkout_request_id = ? WHERE payment_id = ?', [stk.CheckoutRequestID, result.insertId]).catch(() => {});
+    if (stk.ResponseCode === '0' && stk.CheckoutRequestID) {
+      await req.db.execute('UPDATE premium_bulk_payments SET checkout_request_id = ? WHERE payment_id = ?', [stk.CheckoutRequestID, result.insertId]);
       return res.json({ response_code: '0', amount: totalAmount, total_students: totalStudents, term: def.term, year: def.year, transaction_reference: reference });
     }
     await req.db.execute("UPDATE premium_bulk_payments SET payment_status = 'failed' WHERE payment_id = ?", [result.insertId]);
