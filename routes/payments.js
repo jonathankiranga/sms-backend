@@ -321,9 +321,24 @@ async function handleStkCallback(req, res, school_id) {
   } catch (err) {
     await connection.rollback();
     console.error(`[STK CALLBACK ERROR][${school_id || 'PLATFORM'}]`, err.message);
-    // A non-2xx response asks Daraja to retry; no successful callback is
-    // acknowledged as applied unless the database transaction committed.
-    return res.status(500).json({ ResultCode: 1, ResultDesc: 'Payment callback processing failed' });
+    // Preserve the callback for reconciliation and allow Daraja to retry.
+    // Never overwrite a callback that has already been committed as completed.
+    await req.db.execute(
+      `INSERT IGNORE INTO mpesa_stk_callbacks
+       (checkout_request_id, merchant_request_id, result_code, result_desc, amount,
+        mpesa_receipt_number, payer_phone, callback_payload, processing_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unmatched')`,
+      [callback.checkoutRequestId, callback.merchantRequestId, String(callback.resultCode),
+        (callback.resultDesc + ' | ' + err.message).slice(0, 500), callback.amount,
+        callback.receipt, callback.phone, JSON.stringify(req.body)]
+    ).catch(persistErr => console.error('[STK CALLBACK AUDIT]', persistErr.message));
+    await req.db.execute(
+      "UPDATE mpesa_stk_callbacks SET processing_status = 'unmatched', result_desc = ? WHERE checkout_request_id = ? AND processing_status <> 'completed'",
+      [(callback.resultDesc + ' | ' + err.message).slice(0, 500), callback.checkoutRequestId]
+    ).catch(persistErr => console.error('[STK CALLBACK AUDIT]', persistErr.message));
+    // A non-2xx response asks Daraja to retry. A callback is not acknowledged
+    // as applied unless the payment and subscription transaction committed.
+    return res.status(500).json({ ResultCode: 1, ResultDesc: 'Payment callback processing failed; retry requested' });
   } finally {
     connection.release();
   }
