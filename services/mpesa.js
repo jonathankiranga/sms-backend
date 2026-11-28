@@ -64,7 +64,7 @@ async function stkPush(phone, amount, reference, description, options = {}) {
   const isProduction = process.env.NODE_ENV === 'production' || env === 'production';
   if (!consumerKey || !consumerSecret || !shortcode || !passkey || (isProduction && !tillNumber)) {
     if (isProduction) {
-      throw new Error('[MPESA] Missing M-Pesa credentials in production (MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET, MPESA_SHORTCODE, MPESA_PASSKEY required)');
+      throw new Error('[MPESA] Missing M-Pesa credentials in production (MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET, MPESA_SHORTCODE, MPESA_PASSKEY, MPESA_TILL_NUMBER required)');
     }
     // Dev/sandbox fallback — simulates a successful STK push locally
     const mockCheckoutId = `ws_CO_DEV_MOCK_${Date.now()}`;
