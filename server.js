@@ -268,6 +268,7 @@ async function runMigrationsIfNeeded() {
     await ensureColumn('teachers', 'push_subscription', 'JSON NULL AFTER subjects_taught');
     await ensureColumn('premium_bulk_payments', 'checkout_request_id', 'VARCHAR(100) NULL AFTER transaction_reference');
     await ensureColumn('payment_ledger', 'checkout_request_id', 'VARCHAR(100) NULL AFTER transaction_reference');
+    await ensureColumn('payment_ledger', 'mpesa_receipt_number', 'VARCHAR(30) NULL AFTER checkout_request_id');
     const [paymentLedgerIndexes] = await conn.query(
       "SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='payment_ledger' AND INDEX_NAME='idx_payment_ledger_checkout_status'"
     );
