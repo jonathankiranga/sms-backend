@@ -145,151 +145,176 @@ async function handleC2BConfirmation(req, res, schoolId) {
 }
 
 async function handleStkCallback(req, res, school_id) {
+  const { extractStkCallback, classifyStkResult, validateSuccessfulCallback } = require('../lib/mpesa-callback');
+  let callback;
   try {
-    const { Body } = req.body;
-    if (!Body || !Body.stkCallback) {
-      return res.status(200).json({ ResultCode: 1, ResultDesc: 'Invalid callback' });
-    }
+    callback = extractStkCallback(req.body);
+    validateSuccessfulCallback(callback);
+  } catch (err) {
+    console.error('[STK CALLBACK INVALID]', err.message);
+    return res.status(200).json({ ResultCode: 1, ResultDesc: err.message });
+  }
 
-    const { ResultCode, ResultDesc, CallbackMetadata } = Body.stkCallback;
-    const checkoutId = Body.stkCallback.CheckoutRequestID || '';
-    console.log(`[STK][RAW] ResultCode=${ResultCode} ResultDesc=${ResultDesc} Checkout=${checkoutId}`);
-    if (ResultCode !== 0) {
-      // Payment failed, cancelled, or timed out — mark the pending ledger row accordingly
-      const status = ResultCode === '1032' ? 'STK_CANCELLED' : ResultCode === '1037' || ResultCode === '2029' ? 'STK_TIMEOUT' : 'STK_FAILED';
-      if (checkoutId) {
-        await req.db.execute(
-          "UPDATE payment_ledger SET notes = ? WHERE student_reference = ? AND notes = 'STK_PENDING'",
-          [status, checkoutId]
-        );
-      }
-      console.log(`[STK][${school_id || 'GLOBAL'}] Payment ${status}:`, ResultDesc);
-      return res.status(200).json({ ResultCode: 0, ResultDesc: 'Received' });
-    }
+  const connection = await req.db.getConnection();
+  try {
+    await connection.beginTransaction();
 
-    const items = CallbackMetadata?.Item || [];
-    const getVal = (name) => {
-      const item = items.find(i => i.Name === name);
-      return item ? item.Value : null;
-    };
-
-    const phoneOrHash = (getVal('PhoneNumber') || '').toString();
-    const amount = parseFloat(getVal('Amount') || 0);
-    const receipt = (getVal('MpesaReceiptNumber') || '').toString();
-    const ref = (Body.stkCallback.AccountReference || checkoutId || '').toString();
-
-    console.log(`[STK][${school_id || 'GLOBAL'}] ${phoneOrHash} paid KSh ${amount} — ref ${receipt} (${ref})`);
-
-    const [pending] = await req.db.execute(
-      "SELECT parent_phone, school_id AS ledger_school_id FROM payment_ledger WHERE (transaction_reference = ? OR student_reference = ?) AND notes = 'STK_PENDING' LIMIT 1",
-      [ref, checkoutId]
+    // One durable callback record per CheckoutRequestID serializes concurrent
+    // Safaricom retries and prevents a receipt being applied more than once.
+    await connection.execute(
+      `INSERT IGNORE INTO mpesa_stk_callbacks
+       (checkout_request_id, merchant_request_id, result_code, result_desc, amount,
+        mpesa_receipt_number, payer_phone, callback_payload, processing_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'received')`,
+      [callback.checkoutRequestId, callback.merchantRequestId, String(callback.resultCode),
+        callback.resultDesc.slice(0, 500), callback.amount, callback.receipt, callback.phone,
+        JSON.stringify(req.body)]
     );
-    const pendingParentPhone = pending.length > 0 ? pending[0].parent_phone : null;
 
-    const isHashed = /^[a-f0-9]{64}$/i.test(phoneOrHash);
-    let phone = phoneOrHash;
-    if (pendingParentPhone) {
-      phone = pendingParentPhone;
+    const [events] = await connection.execute(
+      'SELECT * FROM mpesa_stk_callbacks WHERE checkout_request_id = ? LIMIT 1 FOR UPDATE',
+      [callback.checkoutRequestId]
+    );
+    if (!events.length) throw new Error('Unable to persist M-Pesa callback event');
+    const event = events[0];
+
+    if (event.processing_status === 'completed' || event.processing_status === 'failed') {
+      await connection.commit();
+      return res.status(200).json({ ResultCode: 0, ResultDesc: 'Duplicate callback acknowledged' });
     }
 
-    if (isHashed && !pendingParentPhone) {
-      console.warn(`[STK] Cannot resolve hashed phone for ref ${ref}`);
-      await req.db.execute(
-        'INSERT IGNORE INTO payment_ledger (transaction_reference, amount, parent_phone, student_reference, payment_method, logged_at, notes) VALUES (?, ?, ?, ?, ?, NOW(), ?)',
-        [receipt, amount, phoneOrHash, ref, 'M-Pesa', 'HASHED_PHONE_UNRESOLVED']
+    // An M-Pesa receipt must never be applied to two different checkout requests.
+    if (callback.receipt) {
+      const [receiptOwner] = await connection.execute(
+        'SELECT checkout_request_id FROM mpesa_stk_callbacks WHERE mpesa_receipt_number = ? AND checkout_request_id <> ? LIMIT 1',
+        [callback.receipt, callback.checkoutRequestId]
       );
-      return res.status(200).json({ ResultCode: 0, ResultDesc: 'Success — pending manual reconciliation' });
+      if (receiptOwner.length) throw new Error('M-Pesa receipt is already associated with another checkout request');
     }
 
-    if (pending.length > 0) {
-      // Allocate the payment and complete its ledger row in one transaction.
-      // Repeated Safaricom callbacks cannot activate the same subscription twice.
-      const connection = await req.db.getConnection();
-      try {
-        await connection.beginTransaction();
-        const [lockedPending] = await connection.execute(
-          "SELECT parent_phone, school_id FROM payment_ledger WHERE (transaction_reference = ? OR student_reference = ?) AND notes = 'STK_PENDING' LIMIT 1 FOR UPDATE",
-          [ref, checkoutId]
-        );
+    const outcome = classifyStkResult(callback.resultCode);
+    if (outcome !== 'success') {
+      const status = outcome === 'cancelled' ? 'STK_CANCELLED' : outcome === 'timeout' ? 'STK_TIMEOUT' : 'STK_FAILED';
+      await connection.execute(
+        "UPDATE payment_ledger SET notes = ? WHERE checkout_request_id = ? AND notes = 'STK_PENDING'",
+        [status, callback.checkoutRequestId]
+      );
+      await connection.execute(
+        "UPDATE premium_bulk_payments SET payment_status = 'failed' WHERE checkout_request_id = ? AND payment_status = 'pending'",
+        [callback.checkoutRequestId]
+      );
+      await connection.execute(
+        "UPDATE mpesa_stk_callbacks SET processing_status = 'failed', processed_at = NOW() WHERE checkout_request_id = ?",
+        [callback.checkoutRequestId]
+      );
+      await connection.commit();
+      console.log(`[STK][${school_id || 'PLATFORM'}] ${status}: ${callback.checkoutRequestId} — ${callback.resultDesc}`);
+      return res.status(200).json({ ResultCode: 0, ResultDesc: 'Failed payment callback recorded' });
+    }
 
-        if (lockedPending.length > 0) {
-          const ledgerSchoolId = lockedPending[0].school_id || null;
-          if (ledgerSchoolId && school_id && ledgerSchoolId !== school_id) {
-            throw new Error('M-Pesa callback school does not match the school selected for this subscription');
-          }
-          const activeSchoolId = ledgerSchoolId || school_id || null;
-          const { applyParentPayment } = require('../lib/subscriptions');
-          await applyParentPayment(connection, phone, amount, activeSchoolId);
-          await connection.execute(
-            "UPDATE payment_ledger SET notes = 'STK_COMPLETED', transaction_reference = ? WHERE student_reference = ? AND notes = 'STK_PENDING'",
-            [receipt, checkoutId || ref]
-          );
-        }
-        await connection.commit();
-      } catch (subErr) {
-        await connection.rollback();
-        // Money was received, but the school subscription was not activated.
-        // Keep this distinct from completion so it can be reconciled safely.
-        await req.db.execute(
-          "UPDATE payment_ledger SET notes = 'STK_PAID_UNAPPLIED', transaction_reference = ? WHERE student_reference = ? AND notes = 'STK_PENDING'",
-          [receipt, checkoutId || ref]
-        );
-        console.error(`[STK][SUBSCRIPTION] Payment received but activation failed for ${phone}:`, subErr.message);
-      } finally {
-        connection.release();
+    const [pendingRows] = await connection.execute(
+      "SELECT txn_id, parent_phone, amount, school_id FROM payment_ledger WHERE checkout_request_id = ? AND notes = 'STK_PENDING' ORDER BY txn_id FOR UPDATE",
+      [callback.checkoutRequestId]
+    );
+    const [bulkRows] = await connection.execute(
+      "SELECT payment_id, school_id, term, year, amount FROM premium_bulk_payments WHERE checkout_request_id = ? AND payment_status = 'pending' LIMIT 1 FOR UPDATE",
+      [callback.checkoutRequestId]
+    );
+
+    if (pendingRows.length) {
+      const expectedAmount = pendingRows.reduce((sum, row) => sum + Number(row.amount), 0);
+      if (Math.abs(expectedAmount - callback.amount) > 0.01) {
+        throw new Error(`Callback amount mismatch for ${callback.checkoutRequestId}: expected ${expectedAmount}, received ${callback.amount}`);
       }
+
+      const { applyParentPayment } = require('../lib/subscriptions');
+      for (const row of pendingRows) {
+        const ledgerSchoolId = row.school_id ? String(row.school_id) : null;
+        if (ledgerSchoolId && school_id && ledgerSchoolId !== String(school_id)) {
+          throw new Error('M-Pesa callback school does not match the pending payment school');
+        }
+        await applyParentPayment(connection, row.parent_phone, Number(row.amount), ledgerSchoolId || school_id || null);
+      }
+
+      await connection.execute(
+        "UPDATE payment_ledger SET notes = 'STK_COMPLETED', payment_method = 'M-Pesa' WHERE checkout_request_id = ? AND notes = 'STK_PENDING'",
+        [callback.checkoutRequestId]
+      );
     }
 
-    if (ref.startsWith('BLK-')) {
-      const paymentId = parseInt(ref.replace('BLK-', ''), 10);
-      const currentTerm = `Term ${Math.ceil((new Date().getMonth() + 1) / 4)}`;
-      const currentYear = new Date().getFullYear();
-      await req.db.execute(
-        "UPDATE premium_bulk_payments SET payment_status = 'completed', paid_at = NOW(), transaction_reference = ? WHERE payment_id = ?",
-        [receipt, paymentId]
+    if (bulkRows.length) {
+      const bulk = bulkRows[0];
+      if (Math.abs(Number(bulk.amount) - callback.amount) > 0.01) {
+        throw new Error(`Bulk payment amount mismatch for ${callback.checkoutRequestId}`);
+      }
+      if (school_id && String(bulk.school_id) !== String(school_id)) {
+        throw new Error('M-Pesa callback school does not match the bulk payment school');
+      }
+
+      await connection.execute(
+        "UPDATE premium_bulk_payments SET payment_status = 'completed', paid_at = NOW(), transaction_reference = ? WHERE payment_id = ? AND payment_status = 'pending'",
+        [callback.receipt, bulk.payment_id]
       );
 
-      const activeSchoolId = school_id || null;
-      if (activeSchoolId) {
-        const [parents] = await req.db.execute(
+      // Bulk school-paid subscriptions have no individual pending ledger rows.
+      // Activate them only after the exact bulk amount has been confirmed.
+      if (!pendingRows.length) {
+        const [parents] = await connection.execute(
           `SELECT DISTINCT spm.parent_phone
            FROM student_parent_map spm
-           JOIN students s ON spm.student_id = s.student_id
+           JOIN students s ON s.student_id = spm.student_id
            WHERE s.school_id = ? AND s.enrollment_status = 'Active'`,
-          [activeSchoolId]
+          [bulk.school_id]
         );
         const { getNextTermStart } = require('../lib/config');
-        const expiresAt = await getNextTermStart(req.db, activeSchoolId);
-        for (const p of parents) {
-          await req.db.execute(
+        const expiresAt = await getNextTermStart(connection, bulk.school_id);
+        for (const parent of parents) {
+          await connection.execute(
             'INSERT IGNORE INTO parent_profiles (parent_phone, is_premium) VALUES (?, FALSE)',
-            [p.parent_phone]
+            [parent.parent_phone]
           );
-          await req.db.execute(
-            `INSERT INTO premium_subscriptions (school_id, parent_phone, term, year, payment_model, payment_status, amount, activated_at, expires_at)
+          await connection.execute(
+            `INSERT INTO premium_subscriptions
+             (school_id, parent_phone, term, year, payment_model, payment_status, amount, activated_at, expires_at)
              VALUES (?, ?, ?, ?, 'school', 'paid', 0, NOW(), ?)
              ON DUPLICATE KEY UPDATE payment_status = 'paid', activated_at = NOW(), expires_at = VALUES(expires_at)`,
-            [activeSchoolId, p.parent_phone, currentTerm, currentYear, expiresAt]
+            [bulk.school_id, parent.parent_phone, bulk.term, bulk.year, expiresAt]
           );
-          await req.db.execute(
+          await connection.execute(
             'UPDATE parent_profiles SET is_premium = TRUE, premium_expires_at = ? WHERE parent_phone = ?',
-            [expiresAt, p.parent_phone]
+            [expiresAt, parent.parent_phone]
           );
         }
-        console.log(`[BLK][${activeSchoolId}] Bulk premium activated for ${parents.length} parents`);
       }
     }
 
-    await req.db.execute(
-      `INSERT IGNORE INTO payment_ledger (transaction_reference, amount, parent_phone, student_reference, payment_method, school_id, term, academic_year, logged_at)
-       VALUES (?, ?, ?, ?, 'M-Pesa', ?, ?, ?, NOW())`,
-      [receipt, amount, phone, ref, school_id || null, Body.stkCallback.term || null, Body.stkCallback.year || null]
-    );
+    if (!pendingRows.length && !bulkRows.length) {
+      // Keep unmatched callbacks retryable. A callback can arrive before a
+      // delayed application write stores the CheckoutRequestID.
+      await connection.execute(
+        "UPDATE mpesa_stk_callbacks SET processing_status = 'unmatched' WHERE checkout_request_id = ?",
+        [callback.checkoutRequestId]
+      );
+      await connection.commit();
+      console.error('[STK][UNMATCHED] No pending payment found for', callback.checkoutRequestId);
+      return res.status(200).json({ ResultCode: 0, ResultDesc: 'Callback retained for reconciliation' });
+    }
 
-    return res.status(200).json({ ResultCode: 0, ResultDesc: 'Success' });
+    await connection.execute(
+      "UPDATE mpesa_stk_callbacks SET processing_status = 'completed', processed_at = NOW() WHERE checkout_request_id = ?",
+      [callback.checkoutRequestId]
+    );
+    await connection.commit();
+    console.log(`[STK][${school_id || 'PLATFORM'}] Payment applied: ${callback.receipt} KSh ${callback.amount}`);
+    return res.status(200).json({ ResultCode: 0, ResultDesc: 'Payment confirmed and applied' });
   } catch (err) {
-    console.error(`[STK CALLBACK ERROR][${school_id || 'GLOBAL'}]`, err.message);
-    return res.status(200).json({ ResultCode: 0, ResultDesc: 'Received' });
+    await connection.rollback();
+    console.error(`[STK CALLBACK ERROR][${school_id || 'PLATFORM'}]`, err.message);
+    // A non-2xx response asks Daraja to retry; no successful callback is
+    // acknowledged as applied unless the database transaction committed.
+    return res.status(500).json({ ResultCode: 1, ResultDesc: 'Payment callback processing failed' });
+  } finally {
+    connection.release();
   }
 }
 
