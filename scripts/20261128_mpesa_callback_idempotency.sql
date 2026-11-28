@@ -8,6 +8,16 @@ WHERE checkout_request_id IS NULL
   AND notes = 'STK_PENDING'
   AND LEFT(student_reference, 6) = 'ws_CO_';
 
+-- Also recover older bulk/selected-subscription allocations whose checkout ID
+-- was stored only on the corresponding premium_bulk_payments record.
+UPDATE payment_ledger pl
+JOIN premium_bulk_payments bp
+  ON bp.transaction_reference = pl.transaction_reference
+SET pl.checkout_request_id = bp.checkout_request_id
+WHERE pl.checkout_request_id IS NULL
+  AND pl.notes = 'STK_PENDING'
+  AND bp.checkout_request_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS mpesa_stk_callbacks (
   checkout_request_id VARCHAR(100) NOT NULL,
   merchant_request_id VARCHAR(100) NULL,
