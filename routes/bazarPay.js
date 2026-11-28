@@ -463,6 +463,7 @@ router.get('/parent-subscriptions', async (req, res) => {
 // POST /api/bazar-pay/pay-bulk-subscriptions — bazar/vendor pays for all unpaid parents via a single STK push
 router.post('/pay-bulk-subscriptions', async (req, res) => {
   const { school_id, term, year, school_phone, recorded_by } = req.body;
+  let paymentId = null;
   if (!school_id || !term || !year || !school_phone) {
     return res.status(400).json({ error: 'school_id, term, year, school_phone required' });
   }
@@ -511,7 +512,7 @@ router.post('/pay-bulk-subscriptions', async (req, res) => {
        VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
       [school_id, term, year, totalAmount, totalStudents, recorded_by || school_phone]
     );
-    const paymentId = result.insertId;
+    paymentId = result.insertId;
     const reference = `BLK-${paymentId}`;
 
     // Ensure school has callback key
@@ -525,7 +526,7 @@ router.post('/pay-bulk-subscriptions', async (req, res) => {
     // Store the reference so callback can match
     await req.db.execute('UPDATE premium_bulk_payments SET transaction_reference = ? WHERE payment_id = ?', [reference, paymentId]);
 
-    if (stk.ResponseCode === '0') {
+    if (stk.ResponseCode === '0' && stk.CheckoutRequestID) {
       // Store the CheckoutRequestID against the bulk payment record so
       // payment-status polling can resolve it via premium_bulk_payments
       await req.db.execute(
@@ -539,6 +540,7 @@ router.post('/pay-bulk-subscriptions', async (req, res) => {
     await req.db.execute('UPDATE premium_bulk_payments SET payment_status = ? WHERE payment_id = ?', ['failed', paymentId]);
     return res.status(502).json({ error: 'M-Pesa STK push failed', detail: stk });
   } catch (err) {
+    if (paymentId) await req.db.execute("UPDATE premium_bulk_payments SET payment_status = 'failed' WHERE payment_id = ? AND payment_status = 'pending'", [paymentId]).catch(() => {});
     console.error('[BAZAR BULK STK]', err.message);
     res.status(500).json({ error: err.message });
   }
@@ -548,6 +550,8 @@ router.post('/pay-bulk-subscriptions', async (req, res) => {
 // POST /api/bazar-pay/pay-selected-subscriptions — bazar/vendor pays for selected parents via a single STK push
 router.post('/pay-selected-subscriptions', async (req, res) => {
   const { school_id, term, year, parent_phones, school_phone, recorded_by } = req.body;
+  let paymentId = null;
+  let reference = null;
   if (!school_id || !term || !year || !Array.isArray(parent_phones) || parent_phones.length === 0 || !school_phone) {
     return res.status(400).json({ error: 'school_id, term, year, parent_phones (non-empty array), school_phone required' });
   }
@@ -602,8 +606,8 @@ router.post('/pay-selected-subscriptions', async (req, res) => {
        VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
       [school_id, term, year, totalAmount, totalStudents, recorded_by || school_phone]
     );
-    const paymentId = resIns.insertId;
-    const reference = `BAZPAY-${paymentId}`;
+    paymentId = resIns.insertId;
+    reference = `BAZPAY-${paymentId}`;
 
     // Insert STK_PENDING payment_ledger rows for each selected parent with same reference
     const conn = await req.db.getConnection();
@@ -635,7 +639,7 @@ router.post('/pay-selected-subscriptions', async (req, res) => {
     // Store the transaction reference in the bulk tracking row
     await req.db.execute('UPDATE premium_bulk_payments SET transaction_reference = ? WHERE payment_id = ?', [reference, paymentId]);
 
-    if (stk.ResponseCode === '0') {
+    if (stk.ResponseCode === '0' && stk.CheckoutRequestID) {
       // Store the CheckoutRequestID so payment-status polling can resolve it
       await req.db.execute(
         'UPDATE premium_bulk_payments SET checkout_request_id = ? WHERE payment_id = ?',
@@ -648,10 +652,13 @@ router.post('/pay-selected-subscriptions', async (req, res) => {
       return res.json({ success: true, status: 'pending', checkout_request_id: stk.CheckoutRequestID, transaction_reference: reference, amount: totalAmount, total_students: totalStudents, parents: eligibleParentPhones.length });
     }
 
-    // Mark bulk record failed
-    await req.db.execute('UPDATE premium_bulk_payments SET payment_status = ? WHERE payment_id = ?', ['failed', paymentId]);
+    // Mark the bulk record and every parent allocation failed together.
+    await req.db.execute("UPDATE premium_bulk_payments SET payment_status = 'failed' WHERE payment_id = ?", [paymentId]);
+    await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference LIKE CONCAT(?, '-%') AND notes = 'STK_PENDING'", [reference]);
     return res.status(502).json({ error: 'M-Pesa STK push failed', detail: stk });
   } catch (err) {
+    if (paymentId) await req.db.execute("UPDATE premium_bulk_payments SET payment_status = 'failed' WHERE payment_id = ? AND payment_status = 'pending'", [paymentId]).catch(() => {});
+    if (reference) await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference LIKE CONCAT(?, '-%') AND notes = 'STK_PENDING'", [reference]).catch(() => {});
     console.error('[BAZAR SELECTED BULK STK]', err.message);
     res.status(500).json({ error: err.message });
   }
