@@ -267,6 +267,14 @@ async function runMigrationsIfNeeded() {
     await ensureColumn('students', 'nemis_number', 'VARCHAR(20) NULL AFTER admission_number');
     await ensureColumn('teachers', 'push_subscription', 'JSON NULL AFTER subjects_taught');
     await ensureColumn('premium_bulk_payments', 'checkout_request_id', 'VARCHAR(100) NULL AFTER transaction_reference');
+    await ensureColumn('payment_ledger', 'checkout_request_id', 'VARCHAR(100) NULL AFTER transaction_reference');
+    await ensureColumn('payment_ledger', 'mpesa_receipt_number', 'VARCHAR(30) NULL AFTER checkout_request_id');
+    const [paymentLedgerIndexes] = await conn.query(
+      "SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='payment_ledger' AND INDEX_NAME='idx_payment_ledger_checkout_status'"
+    );
+    if (!paymentLedgerIndexes.length) {
+      await conn.query('ALTER TABLE payment_ledger ADD INDEX idx_payment_ledger_checkout_status (checkout_request_id, notes(32))');
+    }
 
     // The current terms workflow is versionless: a headteacher accepts once.
     await conn.query("CREATE TABLE IF NOT EXISTS terms_acceptance (teacher_id VARCHAR(40) NOT NULL, accepted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, ip_address VARCHAR(45) NULL, PRIMARY KEY (teacher_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
@@ -432,7 +440,7 @@ app.use('/api/fees', feeRoutes);
 
 // ─── ONE-TIME DEMO SEED ENDPOINT ─────────────────────────────────────────────
 // Protected by SEED_SECRET env var. Hit once to populate demo data, then
-// remove SEED_SECRET from Render env vars to disable permanently.
+// remove SEED_SECRET from the hosting environment to disable permanently.
 app.post('/api/seed-demo', async (req, res) => {
   const secret = process.env.SEED_SECRET;
   if (!secret) return res.status(403).json({ error: 'SEED_SECRET not configured — seed disabled' });
@@ -671,7 +679,7 @@ app.post('/api/seed-demo', async (req, res) => {
         headteacher_email: 'jonathankiranga@gmail.com',
         headteacher_phone: '254712345678',
         parent_phone: '254712345678',
-        note: 'Remove SEED_SECRET from Render env vars to disable this endpoint'
+        note: 'Remove SEED_SECRET from the hosting environment to disable this endpoint'
       }
     });
   } catch (err) {
@@ -691,7 +699,7 @@ app.use('/api/exam-sessions', examSessionRoutes);
 app.use('/api/reports', reportsRoutes);
 app.use('/api/sales-rep', salesRepRoutes);
 
-// /health — instant liveness check. Responds immediately so Render wake-up
+// /health — instant liveness check. Responds immediately for hosting health checks
 // detection works without waiting for a DB round-trip. Frontends poll this
 // endpoint until they receive { status: 'ok' } before sending real requests.
 app.get('/health', (req, res) => {

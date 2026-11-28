@@ -1,4 +1,5 @@
 ﻿const express = require('express');
+const { getPremiumPrice } = require('../lib/premium-pricing');
 const crypto = require('crypto');
 const { generateUniqueId, nextTeacherId } = require('../lib/ids');
 const router = express.Router();
@@ -107,7 +108,11 @@ async function ensureMpesaCallbackKey(db, schoolId) {
 }
 
 function buildCallbackUrls(key, req) {
-  const baseUrl = process.env.BASE_URL || (req.get('origin') || `${req.protocol}://${req.get('host')}`);
+  const configuredBaseUrl = String(process.env.BASE_URL || '').trim();
+  if (process.env.NODE_ENV === 'production' && !configuredBaseUrl) {
+    throw new Error('BASE_URL must be configured to the public HTTPS URL of the shared-hosting backend');
+  }
+  const baseUrl = configuredBaseUrl || (req.get('origin') || `${req.protocol}://${req.get('host')}`);
   const base = baseUrl.replace(/\/$/, '');
   return {
     public: { validation: `${base}/cb/${key}/v`, confirmation: `${base}/cb/${key}/c`, stk: `${base}/cb/${key}/s` },
@@ -324,8 +329,7 @@ router.post('/schools/:id/premium/pay', async (req, res) => {
     );
     const unpaid = (parents || []).filter(p => !active.has(p.parent_phone));
     if (unpaid.length === 0) return res.json({ response_code: '1', message: 'No unpaid parents found' });
-    const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-    const price = parseInt(setting[0]?.setting_value || '100');
+    const price = await getPremiumPrice(req.db);
     const totalStudents = unpaid.reduce((sum, p) => sum + (Number(p.child_count) || 1), 0);
     const totalAmount = unpaid.reduce((sum, p) => sum + ((Number(p.child_count) || 1) * price), 0);
     const [result] = await req.db.execute(
@@ -344,8 +348,8 @@ router.post('/schools/:id/premium/pay', async (req, res) => {
       return res.status(502).json({ error: e.message || 'M-Pesa STK push failed' });
     }
     await req.db.execute('UPDATE premium_bulk_payments SET transaction_reference = ? WHERE payment_id = ?', [reference, result.insertId]);
-    if (stk.ResponseCode === '0') {
-      await req.db.execute('UPDATE premium_bulk_payments SET checkout_request_id = ? WHERE payment_id = ?', [stk.CheckoutRequestID, result.insertId]).catch(() => {});
+    if (stk.ResponseCode === '0' && stk.CheckoutRequestID) {
+      await req.db.execute('UPDATE premium_bulk_payments SET checkout_request_id = ? WHERE payment_id = ?', [stk.CheckoutRequestID, result.insertId]);
       return res.json({ response_code: '0', amount: totalAmount, total_students: totalStudents, term: def.term, year: def.year, transaction_reference: reference });
     }
     await req.db.execute("UPDATE premium_bulk_payments SET payment_status = 'failed' WHERE payment_id = ?", [result.insertId]);
@@ -724,8 +728,7 @@ router.get('/schools/:id/details', async (req, res) => {
     if (!activeTermsByPhone[s.parent_phone]) activeTermsByPhone[s.parent_phone] = [];
     if (!activeTermsByPhone[s.parent_phone].includes(s.term)) activeTermsByPhone[s.parent_phone].push(s.term);
   }
-  const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-  const pricePerChild = parseInt(setting[0]?.setting_value || '100');
+  const pricePerChild = await getPremiumPrice(req.db);
   const parentSummary = parents.map(p => {
     const activeFromProfile = p.is_premium && (!p.premium_expires_at || new Date(p.premium_expires_at) > new Date());
     const paidTerms = activeTermsByPhone[p.parent_phone] || [];

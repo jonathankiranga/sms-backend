@@ -1,4 +1,5 @@
 const express = require('express');
+const { getPremiumPrice } = require('../lib/premium-pricing');
 const crypto = require('crypto');
 const router = express.Router();
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -415,10 +416,7 @@ router.get('/account-dashboard', requireParentSession, wrap(async (req, res) => 
   }
 
   const schoolList = Array.from(schoolMap.values());
-  const [priceRows] = await req.db.execute(
-    "SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price' LIMIT 1"
-  );
-  const premiumPrice = parseFloat(priceRows[0]?.setting_value || '200');
+  const premiumPrice = await getPremiumPrice(req.db);
   const premiumDueSchools = schoolList.filter(s => !s.premium_active && s.payment_model !== 'school');
   const premiumChildrenCount = premiumDueSchools.reduce((total, school) => total + school.children_count, 0);
   const premiumTotal = premiumDueSchools.reduce((total, school) => total + (school.children_count * premiumPrice), 0);
@@ -505,8 +503,7 @@ router.get('/dashboard/:phone', requireParentSession, wrap(async (req, res) => {
     await autoActivateFromPrepaid(req.db, phone, schoolId);
   }
 
-  const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-  const premiumPrice = parseInt(setting[0]?.setting_value || '200');
+  const premiumPrice = await getPremiumPrice(req.db);
 
   // Multi-school support: summarize every school the parent has children in
   const schoolMap = new Map();
@@ -670,8 +667,7 @@ router.post('/upgrade', requireParentSession, wrap(async (req, res) => {
     return res.status(400).json({ error: 'No active children are linked to this parent account at the selected school.' });
   }
 
-  const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-  const pricePerChild = parseInt(setting[0]?.setting_value || '200', 10);
+  const pricePerChild = await getPremiumPrice(req.db);
   // The server calculates the charge. Never trust an amount supplied by the browser.
   const totalDue = pricePerChild * childCount;
 
@@ -708,10 +704,11 @@ router.post('/upgrade', requireParentSession, wrap(async (req, res) => {
     try {
       const mpesa = require('../services/mpesa');
       const result = await mpesa.stkPush(phone, totalDue, accountRef, 'Education');
-      if (result.ResponseCode === '0') {
-        // Store the CheckoutRequestID so the Buy Goods callback (no AccountReference) can match this ledger row
+      if (result.ResponseCode === '0' && result.CheckoutRequestID) {
+        // Keep the internal transaction/student reference stable and correlate
+        // callbacks through the dedicated Daraja checkout identifier.
         await req.db.execute(
-          "UPDATE payment_ledger SET student_reference = ? WHERE transaction_reference = ? AND notes = 'STK_PENDING'",
+          "UPDATE payment_ledger SET checkout_request_id = ? WHERE transaction_reference = ? AND notes = 'STK_PENDING'",
           [result.CheckoutRequestID, txnRef]
         );
         console.log(`[MPESA] STK push sent to ${phone} for KSh ${totalDue} ref ${txnRef} checkout ${result.CheckoutRequestID}`);
@@ -722,9 +719,11 @@ router.post('/upgrade', requireParentSession, wrap(async (req, res) => {
           message: `M-Pesa STK push sent to your phone. Enter PIN to pay KSh ${totalDue} for ${childCount || 1} child${childCount === 1 ? '' : 'ren'}.`
         });
       }
+      await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference = ? AND notes = 'STK_PENDING'", [txnRef]);
       console.error('[MPESA] STK push failed:', result);
       return res.status(502).json({ error: 'M-Pesa payment failed', detail: result.errorMessage || 'STK push rejected' });
     } catch (err) {
+      await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference = ? AND notes = 'STK_PENDING'", [txnRef]).catch(() => {});
       console.error('[MPESA] STK push error:', err.message);
       return res.status(502).json({ error: 'M-Pesa service unavailable' });
     }
@@ -732,6 +731,7 @@ router.post('/upgrade', requireParentSession, wrap(async (req, res) => {
 
   // Never simulate payments in production — fail loudly instead
   if (process.env.NODE_ENV === 'production') {
+    await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference = ? AND notes = 'STK_PENDING'", [txnRef]).catch(() => {});
     console.error('[PREMIUM] M-Pesa not configured — refusing simulated upgrade for', phone);
     return res.status(503).json({ error: 'M-Pesa payments are not configured yet. Please contact support.' });
   }
@@ -793,8 +793,7 @@ router.get('/premium-status/:phone', wrap(async (req, res) => {
   );
   const childCount = childCountRows[0]?.child_count || 0;
 
-  const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-  const premiumPrice = parseInt(setting[0]?.setting_value || '200');
+  const premiumPrice = await getPremiumPrice(req.db);
 
   // Check if any linked school pays for premium
   let schoolPays = false;
@@ -860,7 +859,7 @@ router.get('/payment-status', requireParentSession, wrap(async (req, res) => {
   const phone = rawPhone ? normalizePhone(rawPhone) : null;
 
   // 1. Check payment_ledger — matches individual parent upgrade STK
-  //    (student_reference is set to CheckoutRequestID after the STK push)
+  //    (checkout_request_id is set from the Daraja STK response)
   const parentPaymentScope = req.parentAccountId
     ? 'parent_phone IN (SELECT parent_phone FROM parent_profiles WHERE parent_account_id = ?)'
     : 'parent_phone = ?';
@@ -869,9 +868,9 @@ router.get('/payment-status', requireParentSession, wrap(async (req, res) => {
   const parentProfileScopeValue = req.parentAccountId || phone || req.parentPhone;
   const [rows] = await req.db.execute(
     `SELECT notes, transaction_reference, amount FROM payment_ledger
-     WHERE ${parentPaymentScope} AND (student_reference = ? OR transaction_reference = ?)
+     WHERE ${parentPaymentScope} AND (checkout_request_id = ? OR student_reference = ? OR transaction_reference = ?)
      ORDER BY logged_at DESC LIMIT 1`,
-    [parentPaymentScopeValue, checkout_request_id || '', checkout_request_id || '']
+    [parentPaymentScopeValue, checkout_request_id || '', checkout_request_id || '', checkout_request_id || '']
   );
 
   if (rows.length > 0 && rows[0].notes === 'STK_PAID_UNAPPLIED') {

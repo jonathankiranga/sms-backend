@@ -1,4 +1,5 @@
 const express = require('express');
+const { getPremiumPrice } = require('../lib/premium-pricing');
 const { ensureSchoolCallbackKey } = require('./payments');
 const { readSession, resolveStaff } = require('../lib/staffAuth');
 const router = express.Router();
@@ -425,8 +426,7 @@ router.get('/parent-subscriptions', async (req, res) => {
   const activeParentPhones = new Set(activeSubs.map(s => s.parent_phone));
 
   // Get app_settings for price
-  const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-  const pricePerChild = parseInt(setting[0]?.setting_value || '200');
+  const pricePerChild = await getPremiumPrice(req.db);
 
   const result = parents.map(p => {
     const activeFromSubscriptions = activeParentPhones.has(p.parent_phone);
@@ -463,6 +463,7 @@ router.get('/parent-subscriptions', async (req, res) => {
 // POST /api/bazar-pay/pay-bulk-subscriptions — bazar/vendor pays for all unpaid parents via a single STK push
 router.post('/pay-bulk-subscriptions', async (req, res) => {
   const { school_id, term, year, school_phone, recorded_by } = req.body;
+  let paymentId = null;
   if (!school_id || !term || !year || !school_phone) {
     return res.status(400).json({ error: 'school_id, term, year, school_phone required' });
   }
@@ -500,8 +501,7 @@ router.post('/pay-bulk-subscriptions', async (req, res) => {
     if (!unpaidParents || unpaidParents.length === 0) {
       return res.json({ success: true, message: 'No unpaid parents found', activated: 0 });
     }
-    const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-    const pricePerChild = parseInt(setting[0]?.setting_value || '100');
+    const pricePerChild = await getPremiumPrice(req.db);
 
     const totalStudents = unpaidParents.reduce((sum, p) => sum + (p.child_count || 1), 0);
     const totalAmount = unpaidParents.reduce((sum, p) => sum + ((p.child_count || 1) * pricePerChild), 0);
@@ -512,7 +512,7 @@ router.post('/pay-bulk-subscriptions', async (req, res) => {
        VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
       [school_id, term, year, totalAmount, totalStudents, recorded_by || school_phone]
     );
-    const paymentId = result.insertId;
+    paymentId = result.insertId;
     const reference = `BLK-${paymentId}`;
 
     // Ensure school has callback key
@@ -526,7 +526,7 @@ router.post('/pay-bulk-subscriptions', async (req, res) => {
     // Store the reference so callback can match
     await req.db.execute('UPDATE premium_bulk_payments SET transaction_reference = ? WHERE payment_id = ?', [reference, paymentId]);
 
-    if (stk.ResponseCode === '0') {
+    if (stk.ResponseCode === '0' && stk.CheckoutRequestID) {
       // Store the CheckoutRequestID against the bulk payment record so
       // payment-status polling can resolve it via premium_bulk_payments
       await req.db.execute(
@@ -540,6 +540,7 @@ router.post('/pay-bulk-subscriptions', async (req, res) => {
     await req.db.execute('UPDATE premium_bulk_payments SET payment_status = ? WHERE payment_id = ?', ['failed', paymentId]);
     return res.status(502).json({ error: 'M-Pesa STK push failed', detail: stk });
   } catch (err) {
+    if (paymentId) await req.db.execute("UPDATE premium_bulk_payments SET payment_status = 'failed' WHERE payment_id = ? AND payment_status = 'pending'", [paymentId]).catch(() => {});
     console.error('[BAZAR BULK STK]', err.message);
     res.status(500).json({ error: err.message });
   }
@@ -549,13 +550,14 @@ router.post('/pay-bulk-subscriptions', async (req, res) => {
 // POST /api/bazar-pay/pay-selected-subscriptions — bazar/vendor pays for selected parents via a single STK push
 router.post('/pay-selected-subscriptions', async (req, res) => {
   const { school_id, term, year, parent_phones, school_phone, recorded_by } = req.body;
+  let paymentId = null;
+  let reference = null;
   if (!school_id || !term || !year || !Array.isArray(parent_phones) || parent_phones.length === 0 || !school_phone) {
     return res.status(400).json({ error: 'school_id, term, year, parent_phones (non-empty array), school_phone required' });
   }
 
   try {
-    const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-    const pricePerChild = parseInt(setting[0]?.setting_value || '100');
+    const pricePerChild = await getPremiumPrice(req.db);
 
     const [activeSubs] = await req.db.execute(
       `SELECT parent_phone
@@ -590,7 +592,10 @@ router.post('/pay-selected-subscriptions', async (req, res) => {
         `SELECT COUNT(*) AS cnt FROM student_parent_map spm JOIN students s ON spm.student_id = s.student_id WHERE spm.parent_phone = ? AND s.school_id = ? AND s.enrollment_status = 'Active'`,
         [phone, school_id]
       );
-      const childCount = childRows[0]?.cnt || 1;
+      const childCount = Number(childRows[0]?.cnt || 0);
+      if (childCount <= 0) {
+        return res.status(400).json({ error: `Selected parent ${phone} has no active children at this school` });
+      }
       const amount = pricePerChild * childCount;
       parentDetails.push({ phone, childCount, amount });
     }
@@ -604,8 +609,8 @@ router.post('/pay-selected-subscriptions', async (req, res) => {
        VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
       [school_id, term, year, totalAmount, totalStudents, recorded_by || school_phone]
     );
-    const paymentId = resIns.insertId;
-    const reference = `BAZPAY-${paymentId}`;
+    paymentId = resIns.insertId;
+    reference = `BAZPAY-${paymentId}`;
 
     // Insert STK_PENDING payment_ledger rows for each selected parent with same reference
     const conn = await req.db.getConnection();
@@ -615,7 +620,7 @@ router.post('/pay-selected-subscriptions', async (req, res) => {
         await conn.execute(
           `INSERT INTO payment_ledger (transaction_reference, amount, parent_phone, student_reference, payment_method, school_id, term, academic_year, notes, recorded_by, logged_at)
            VALUES (?, ?, ?, ?, 'M-Pesa-Pending', ?, ?, ?, 'STK_PENDING', ?, NOW())`,
-          [reference, p.amount, p.phone, `SUB-${p.phone}`, school_id, term, year, recorded_by || 'BAZAR']
+          [`${reference}-${p.phone}`, p.amount, p.phone, `SUB-${p.phone}`, school_id, term, year, recorded_by || 'BAZAR']
         );
       }
       await conn.commit();
@@ -637,19 +642,26 @@ router.post('/pay-selected-subscriptions', async (req, res) => {
     // Store the transaction reference in the bulk tracking row
     await req.db.execute('UPDATE premium_bulk_payments SET transaction_reference = ? WHERE payment_id = ?', [reference, paymentId]);
 
-    if (stk.ResponseCode === '0') {
+    if (stk.ResponseCode === '0' && stk.CheckoutRequestID) {
       // Store the CheckoutRequestID so payment-status polling can resolve it
       await req.db.execute(
         'UPDATE premium_bulk_payments SET checkout_request_id = ? WHERE payment_id = ?',
         [stk.CheckoutRequestID, paymentId]
       ).catch(() => {});
+      await req.db.execute(
+        "UPDATE payment_ledger SET checkout_request_id = ? WHERE transaction_reference LIKE CONCAT(?, '-%') AND notes = 'STK_PENDING'",
+        [stk.CheckoutRequestID, reference]
+      );
       return res.json({ success: true, status: 'pending', checkout_request_id: stk.CheckoutRequestID, transaction_reference: reference, amount: totalAmount, total_students: totalStudents, parents: eligibleParentPhones.length });
     }
 
-    // Mark bulk record failed
-    await req.db.execute('UPDATE premium_bulk_payments SET payment_status = ? WHERE payment_id = ?', ['failed', paymentId]);
+    // Mark the bulk record and every parent allocation failed together.
+    await req.db.execute("UPDATE premium_bulk_payments SET payment_status = 'failed' WHERE payment_id = ?", [paymentId]);
+    await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference LIKE CONCAT(?, '-%') AND notes = 'STK_PENDING'", [reference]);
     return res.status(502).json({ error: 'M-Pesa STK push failed', detail: stk });
   } catch (err) {
+    if (paymentId) await req.db.execute("UPDATE premium_bulk_payments SET payment_status = 'failed' WHERE payment_id = ? AND payment_status = 'pending'", [paymentId]).catch(() => {});
+    if (reference) await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference LIKE CONCAT(?, '-%') AND notes = 'STK_PENDING'", [reference]).catch(() => {});
     console.error('[BAZAR SELECTED BULK STK]', err.message);
     res.status(500).json({ error: err.message });
   }
