@@ -232,6 +232,18 @@ async function handleStkCallback(req, res, school_id) {
       [callback.checkoutRequestId]
     );
 
+    const selectedBulkWaitingForLedger = !pendingRows.length && bulkRows.length &&
+      String(bulkRows[0].transaction_reference || '').startsWith('BAZPAY-');
+    if (selectedBulkWaitingForLedger) {
+      await connection.execute(
+        "UPDATE mpesa_stk_callbacks SET processing_status = 'unmatched' WHERE checkout_request_id = ?",
+        [callback.checkoutRequestId]
+      );
+      await connection.commit();
+      console.error('[STK][UNMATCHED] Selected-parent allocations not yet correlated for', callback.checkoutRequestId);
+      return res.status(500).json({ ResultCode: 1, ResultDesc: 'Selected payment allocations are still being saved; retry callback' });
+    }
+
     if (pendingRows.length) {
       const expectedAmount = pendingRows.reduce((sum, row) => sum + Number(row.amount), 0);
       if (Math.abs(expectedAmount - callback.amount) > 0.01) {
@@ -299,10 +311,7 @@ async function handleStkCallback(req, res, school_id) {
       }
     }
 
-    const selectedBulkWaitingForLedger = !pendingRows.length && bulkRows.length &&
-      String(bulkRows[0].transaction_reference || '').startsWith('BAZPAY-');
-
-    if (!pendingRows.length && (!bulkRows.length || selectedBulkWaitingForLedger)) {
+    if (!pendingRows.length && !bulkRows.length) {
       // Selected-parent bulk payments must wait for their individual ledger
       // allocations. Never mistake a BAZPAY record for an all-school BLK payment.
       // Keep unmatched callbacks retryable when callback delivery races the
