@@ -13,7 +13,7 @@ function getPublicBaseUrl() {
   if (process.env.NODE_ENV === 'production' && parsed.protocol !== 'https:') {
     throw new Error('[MPESA] BASE_URL must use HTTPS in production');
   }
-  return configured.replace(/\\/+$/, '');
+  return configured.replace(/\/+$/, '');
 }
 
 function getBaseUrl(env) {
@@ -48,6 +48,7 @@ async function stkPush(phone, amount, reference, description, options = {}) {
   const consumerSecret = process.env.MPESA_CONSUMER_SECRET;
   const passkey = process.env.MPESA_PASSKEY;
   const shortcode = process.env.MPESA_SHORTCODE;
+  const tillNumber = process.env.MPESA_TILL_NUMBER;
   const env = process.env.MPESA_ENV || 'sandbox';
   if (process.env.NODE_ENV === 'production' && env !== 'production') {
     throw new Error('[MPESA] MPESA_ENV must be production when NODE_ENV=production');
@@ -61,7 +62,7 @@ async function stkPush(phone, amount, reference, description, options = {}) {
 
   // In production, missing credentials are a hard error — never simulate success
   const isProduction = process.env.NODE_ENV === 'production' || env === 'production';
-  if (!consumerKey || !consumerSecret || !shortcode || !passkey) {
+  if (!consumerKey || !consumerSecret || !shortcode || !passkey || (isProduction && !tillNumber)) {
     if (isProduction) {
       throw new Error('[MPESA] Missing M-Pesa credentials in production (MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET, MPESA_SHORTCODE, MPESA_PASSKEY required)');
     }
@@ -104,7 +105,7 @@ async function stkPush(phone, amount, reference, description, options = {}) {
       TransactionType: 'CustomerBuyGoodsOnline',
       Amount: String(Math.round(amount)),
       PartyA: cleanPhone,
-      PartyB: process.env.MPESA_TILL_NUMBER || '1582954',
+      PartyB: tillNumber,
       PhoneNumber: cleanPhone,
       CallBackURL: callbackUrl,
       TransactionDesc: 'Payment'
@@ -180,13 +181,21 @@ async function stkPushQuery(checkoutRequestId) {
 }
 
 // C2B URL registration also uses the vendor's global M-Pesa credentials.
-async function registerC2BUrls(validationUrl, confirmationUrl) {
-  const consumerKey = process.env.MPESA_CONSUMER_KEY;
-  const consumerSecret = process.env.MPESA_CONSUMER_SECRET;
-  const shortcode = process.env.MPESA_SHORTCODE;
-  const env = process.env.MPESA_ENV || 'sandbox';
+async function registerC2BUrls(validationUrl, confirmationUrl, credentials = null) {
+  // School C2B registration uses that school's stored Daraja credentials.
+  // Platform credentials remain the default only for platform-level calls.
+  const consumerKey = credentials ? credentials.consumerKey : process.env.MPESA_CONSUMER_KEY;
+  const consumerSecret = credentials ? credentials.consumerSecret : process.env.MPESA_CONSUMER_SECRET;
+  const shortcode = credentials ? credentials.shortcode : process.env.MPESA_SHORTCODE;
+  const env = credentials ? credentials.env : (process.env.MPESA_ENV || 'sandbox');
+  if (!['sandbox', 'production'].includes(env)) {
+    throw new Error('[MPESA] A valid sandbox or production environment is required for C2B registration');
+  }
+  if (!credentials && process.env.NODE_ENV === 'production' && env !== 'production') {
+    throw new Error('[MPESA] MPESA_ENV must be production when NODE_ENV=production');
+  }
 
-  const isProduction = process.env.NODE_ENV === 'production' || env === 'production';
+  const isProduction = env === 'production' || (!credentials && process.env.NODE_ENV === 'production');
   if (!consumerKey || !consumerSecret || !shortcode) {
     if (isProduction) {
       throw new Error('[MPESA] Missing M-Pesa credentials in production — cannot register C2B URLs');
