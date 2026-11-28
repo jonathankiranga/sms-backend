@@ -1,9 +1,5 @@
 -- Persist the Daraja checkout identifier on every pending ledger allocation.
 -- Keep one callback receipt per checkout so duplicate callbacks are idempotent.
-ALTER TABLE payment_ledger
-  ADD COLUMN checkout_request_id VARCHAR(100) NULL,
-  ADD KEY idx_payment_ledger_checkout_status (checkout_request_id, notes(32));
-
 -- Recover pending records created by the previous implementation, which
 -- incorrectly stored Daraja CheckoutRequestID in student_reference.
 UPDATE payment_ledger
