@@ -228,7 +228,7 @@ async function handleStkCallback(req, res, school_id) {
       [callback.checkoutRequestId]
     );
     const [bulkRows] = await connection.execute(
-      "SELECT payment_id, school_id, term, year, amount FROM premium_bulk_payments WHERE checkout_request_id = ? AND payment_status = 'pending' LIMIT 1 FOR UPDATE",
+      "SELECT payment_id, school_id, term, year, amount, transaction_reference FROM premium_bulk_payments WHERE checkout_request_id = ? AND payment_status = 'pending' LIMIT 1 FOR UPDATE",
       [callback.checkoutRequestId]
     );
 
@@ -299,9 +299,14 @@ async function handleStkCallback(req, res, school_id) {
       }
     }
 
-    if (!pendingRows.length && !bulkRows.length) {
-      // Keep unmatched callbacks retryable. A callback can arrive before a
-      // delayed application write stores the CheckoutRequestID.
+    const selectedBulkWaitingForLedger = !pendingRows.length && bulkRows.length &&
+      String(bulkRows[0].transaction_reference || '').startsWith('BAZPAY-');
+
+    if (!pendingRows.length && (!bulkRows.length || selectedBulkWaitingForLedger)) {
+      // Selected-parent bulk payments must wait for their individual ledger
+      // allocations. Never mistake a BAZPAY record for an all-school BLK payment.
+      // Keep unmatched callbacks retryable when callback delivery races the
+      // application write that stores the CheckoutRequestID.
       await connection.execute(
         "UPDATE mpesa_stk_callbacks SET processing_status = 'unmatched' WHERE checkout_request_id = ?",
         [callback.checkoutRequestId]
