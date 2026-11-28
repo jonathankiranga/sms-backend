@@ -43,6 +43,17 @@ async function handleC2BConfirmation(req, res, schoolId) {
   try {
     await connection.beginTransaction();
 
+    // Daraja can retry C2B confirmations. A transaction reference already
+    // recorded in the ledger must not extend access or allocate the receipt twice.
+    const [duplicateReceipt] = await connection.execute(
+      'SELECT txn_id FROM payment_ledger WHERE transaction_reference = ? LIMIT 1 FOR UPDATE',
+      [String(TransID)]
+    );
+    if (duplicateReceipt.length) {
+      await connection.commit();
+      return res.status(200).json({ ResultCode: 0, ResultDesc: 'Duplicate confirmation acknowledged' });
+    }
+
     // Per-school C2B callbacks are school-fee receipts. BillRefNumber is the
     // learner's student_id; allocate the receipt to that learner and term.
     if (schoolId) {
