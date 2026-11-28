@@ -140,7 +140,10 @@ test('duplicate completed callback is acknowledged without applying the payment 
 });
 
 test('delayed callback is retryable when correlation is not yet stored, then completes on retry', async () => {
-  const fake = fakeDb();
+  const fake = fakeDb(null, [], [{
+    payment_id: 7, school_id: 'SCH000001', term: 'Term 1', year: 2026,
+    amount: 600, transaction_reference: 'BAZPAY-7'
+  }]);
   const original = subscriptions.applyParentPayment;
   subscriptions.applyParentPayment = async () => { fake.state.applied += 1; };
   try {
