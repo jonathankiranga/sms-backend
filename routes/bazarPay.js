@@ -1,4 +1,5 @@
 const express = require('express');
+const { getPremiumPrice } = require('../lib/premium-pricing');
 const { ensureSchoolCallbackKey } = require('./payments');
 const { readSession, resolveStaff } = require('../lib/staffAuth');
 const router = express.Router();
@@ -425,8 +426,7 @@ router.get('/parent-subscriptions', async (req, res) => {
   const activeParentPhones = new Set(activeSubs.map(s => s.parent_phone));
 
   // Get app_settings for price
-  const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-  const pricePerChild = parseInt(setting[0]?.setting_value || '200');
+  const pricePerChild = await getPremiumPrice(req.db);
 
   const result = parents.map(p => {
     const activeFromSubscriptions = activeParentPhones.has(p.parent_phone);
@@ -500,8 +500,7 @@ router.post('/pay-bulk-subscriptions', async (req, res) => {
     if (!unpaidParents || unpaidParents.length === 0) {
       return res.json({ success: true, message: 'No unpaid parents found', activated: 0 });
     }
-    const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-    const pricePerChild = parseInt(setting[0]?.setting_value || '100');
+    const pricePerChild = await getPremiumPrice(req.db);
 
     const totalStudents = unpaidParents.reduce((sum, p) => sum + (p.child_count || 1), 0);
     const totalAmount = unpaidParents.reduce((sum, p) => sum + ((p.child_count || 1) * pricePerChild), 0);
@@ -554,8 +553,7 @@ router.post('/pay-selected-subscriptions', async (req, res) => {
   }
 
   try {
-    const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-    const pricePerChild = parseInt(setting[0]?.setting_value || '100');
+    const pricePerChild = await getPremiumPrice(req.db);
 
     const [activeSubs] = await req.db.execute(
       `SELECT parent_phone
