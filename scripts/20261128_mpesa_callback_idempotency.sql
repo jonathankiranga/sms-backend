@@ -4,6 +4,14 @@ ALTER TABLE payment_ledger
   ADD COLUMN checkout_request_id VARCHAR(100) NULL,
   ADD KEY idx_payment_ledger_checkout_status (checkout_request_id, notes(32));
 
+-- Recover pending records created by the previous implementation, which
+-- incorrectly stored Daraja CheckoutRequestID in student_reference.
+UPDATE payment_ledger
+SET checkout_request_id = student_reference
+WHERE checkout_request_id IS NULL
+  AND notes = 'STK_PENDING'
+  AND LEFT(student_reference, 6) = 'ws_CO_';
+
 CREATE TABLE IF NOT EXISTS mpesa_stk_callbacks (
   checkout_request_id VARCHAR(100) NOT NULL,
   merchant_request_id VARCHAR(100) NULL,
