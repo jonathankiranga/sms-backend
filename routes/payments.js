@@ -145,7 +145,7 @@ async function handleC2BConfirmation(req, res, schoolId) {
 }
 
 async function handleStkCallback(req, res, school_id) {
-  const { extractStkCallback, classifyStkResult, validateSuccessfulCallback } = require('../lib/mpesa-callback');
+  const { extractStkCallback, classifyStkResult, shouldProcessCallback, validateSuccessfulCallback } = require('../lib/mpesa-callback');
   let callback;
   try {
     callback = extractStkCallback(req.body);
@@ -178,7 +178,7 @@ async function handleStkCallback(req, res, school_id) {
     if (!events.length) throw new Error('Unable to persist M-Pesa callback event');
     const event = events[0];
 
-    if (event.processing_status === 'completed' || event.processing_status === 'failed') {
+    if (!shouldProcessCallback(event.processing_status)) {
       await connection.commit();
       return res.status(200).json({ ResultCode: 0, ResultDesc: 'Duplicate callback acknowledged' });
     }
