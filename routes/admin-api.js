@@ -108,7 +108,11 @@ async function ensureMpesaCallbackKey(db, schoolId) {
 }
 
 function buildCallbackUrls(key, req) {
-  const baseUrl = process.env.BASE_URL || (req.get('origin') || `${req.protocol}://${req.get('host')}`);
+  const configuredBaseUrl = String(process.env.BASE_URL || '').trim();
+  if (process.env.NODE_ENV === 'production' && !configuredBaseUrl) {
+    throw new Error('BASE_URL must be configured to the public HTTPS URL of the shared-hosting backend');
+  }
+  const baseUrl = configuredBaseUrl || (req.get('origin') || `${req.protocol}://${req.get('host')}`);
   const base = baseUrl.replace(/\/$/, '');
   return {
     public: { validation: `${base}/cb/${key}/v`, confirmation: `${base}/cb/${key}/c`, stk: `${base}/cb/${key}/s` },
