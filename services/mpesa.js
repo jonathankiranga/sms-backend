@@ -1,3 +1,21 @@
+function getPublicBaseUrl() {
+  const configured = String(process.env.BASE_URL || '').trim();
+  if (!configured) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('[MPESA] BASE_URL must be configured to the public HTTPS URL of the shared-hosting backend');
+    }
+    return 'http://localhost:3000';
+  }
+  let parsed;
+  try { parsed = new URL(configured); } catch (err) {
+    throw new Error('[MPESA] BASE_URL must be a valid absolute URL');
+  }
+  if (process.env.NODE_ENV === 'production' && parsed.protocol !== 'https:') {
+    throw new Error('[MPESA] BASE_URL must use HTTPS in production');
+  }
+  return configured.replace(/\\/+$/, '');
+}
+
 function getBaseUrl(env) {
   return env === 'production'
     ? 'https://api.safaricom.co.ke'
@@ -31,8 +49,11 @@ async function stkPush(phone, amount, reference, description, options = {}) {
   const passkey = process.env.MPESA_PASSKEY;
   const shortcode = process.env.MPESA_SHORTCODE;
   const env = process.env.MPESA_ENV || 'sandbox';
+  if (process.env.NODE_ENV === 'production' && env !== 'production') {
+    throw new Error('[MPESA] MPESA_ENV must be production when NODE_ENV=production');
+  }
   const callbackKey = options.callbackKey;
-  const baseUrl = process.env.BASE_URL || 'https://sms-backend-r0tn.onrender.com';
+  const baseUrl = getPublicBaseUrl();
   let callbackUrl = `${baseUrl}/v1/payments/callback`;
   if (callbackKey) {
     callbackUrl = `${baseUrl}/v1/payments/secret/${callbackKey}/s`;
@@ -105,6 +126,9 @@ async function stkPushQuery(checkoutRequestId) {
   const passkey = process.env.MPESA_PASSKEY;
   const shortcode = process.env.MPESA_SHORTCODE;
   const env = process.env.MPESA_ENV || 'sandbox';
+  if (process.env.NODE_ENV === 'production' && env !== 'production') {
+    throw new Error('[MPESA] MPESA_ENV must be production when NODE_ENV=production');
+  }
 
   const isProduction = process.env.NODE_ENV === 'production' || env === 'production';
   if (!consumerKey || !consumerSecret || !shortcode || !passkey) {
@@ -198,6 +222,6 @@ async function registerC2BUrls(validationUrl, confirmationUrl) {
   }
 }
 
-module.exports = { getAccessToken, stkPush, stkPushQuery, registerC2BUrls };
+module.exports = { getAccessToken, getPublicBaseUrl, stkPush, stkPushQuery, registerC2BUrls };
 
 
