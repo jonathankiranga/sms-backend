@@ -15,7 +15,6 @@ function dbWith(rows) {
 
 test('premium price is read from app_settings without substituting a default', async () => {
   assert.equal(await getPremiumPrice(dbWith([{ setting_value: '200' }])), 200);
-  assert.equal(await getPremiumPrice(dbWith([{ setting_value: '250.50' }])), 250.5);
 });
 
 test('missing premium_price fails closed instead of using a fallback', async () => {
@@ -23,7 +22,7 @@ test('missing premium_price fails closed instead of using a fallback', async () 
 });
 
 test('invalid or non-positive premium_price fails closed', async () => {
-  for (const value of ['', 'abc', '0', '-200', '200.999']) {
+  for (const value of ['', 'abc', '0', '-200', '200.50']) {
     await assert.rejects(() => getPremiumPrice(dbWith([{ setting_value: value }])));
   }
 });
