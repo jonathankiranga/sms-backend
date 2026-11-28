@@ -464,15 +464,22 @@ router.post('/stkpush', authenticate, async (req, res) => {
     );
   }
 
-  const result = await mpesa.stkPush(
-    phone,
-    amount,
-    ref,
-    description || 'Bazar subscription collection',
-    { callbackKey }
-  );
+  let result;
+  try {
+    result = await mpesa.stkPush(
+      phone,
+      amount,
+      ref,
+      description || 'Bazar subscription collection',
+      { callbackKey }
+    );
+  } catch (err) {
+    await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference = ? AND notes = 'STK_PENDING'", [ref]).catch(() => {});
+    throw err;
+  }
 
-  if (result.ResponseCode === '0') {
+  if (result.ResponseCode === '0' && result.CheckoutRequestID) {
+    await req.db.execute("UPDATE payment_ledger SET checkout_request_id = ? WHERE transaction_reference = ? AND notes = 'STK_PENDING'", [result.CheckoutRequestID, ref]);
     return res.json({
       status: 'pending',
       message: `M-Pesa STK push sent to ${phone}. Ask the bazar/vendor to enter their PIN.`,
@@ -482,6 +489,7 @@ router.post('/stkpush', authenticate, async (req, res) => {
     });
   }
 
+  await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference = ? AND notes = 'STK_PENDING'", [ref]).catch(() => {});
   return res.status(502).json({ error: 'M-Pesa STK push failed', detail: result });
 });
 
