@@ -432,7 +432,7 @@ app.use('/api/fees', feeRoutes);
 
 // ─── ONE-TIME DEMO SEED ENDPOINT ─────────────────────────────────────────────
 // Protected by SEED_SECRET env var. Hit once to populate demo data, then
-// remove SEED_SECRET from Render env vars to disable permanently.
+// remove SEED_SECRET from the hosting environment to disable permanently.
 app.post('/api/seed-demo', async (req, res) => {
   const secret = process.env.SEED_SECRET;
   if (!secret) return res.status(403).json({ error: 'SEED_SECRET not configured — seed disabled' });
@@ -671,7 +671,7 @@ app.post('/api/seed-demo', async (req, res) => {
         headteacher_email: 'jonathankiranga@gmail.com',
         headteacher_phone: '254712345678',
         parent_phone: '254712345678',
-        note: 'Remove SEED_SECRET from Render env vars to disable this endpoint'
+        note: 'Remove SEED_SECRET from the hosting environment to disable this endpoint'
       }
     });
   } catch (err) {
@@ -691,7 +691,7 @@ app.use('/api/exam-sessions', examSessionRoutes);
 app.use('/api/reports', reportsRoutes);
 app.use('/api/sales-rep', salesRepRoutes);
 
-// /health — instant liveness check. Responds immediately so Render wake-up
+// /health — instant liveness check. Responds immediately for hosting health checks
 // detection works without waiting for a DB round-trip. Frontends poll this
 // endpoint until they receive { status: 'ok' } before sending real requests.
 app.get('/health', (req, res) => {
