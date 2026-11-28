@@ -1,4 +1,5 @@
 const express = require('express');
+const { getPremiumPrice } = require('../lib/premium-pricing');
 const crypto = require('crypto');
 const router = express.Router();
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -415,10 +416,7 @@ router.get('/account-dashboard', requireParentSession, wrap(async (req, res) => 
   }
 
   const schoolList = Array.from(schoolMap.values());
-  const [priceRows] = await req.db.execute(
-    "SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price' LIMIT 1"
-  );
-  const premiumPrice = parseFloat(priceRows[0]?.setting_value || '200');
+  const premiumPrice = await getPremiumPrice(req.db);
   const premiumDueSchools = schoolList.filter(s => !s.premium_active && s.payment_model !== 'school');
   const premiumChildrenCount = premiumDueSchools.reduce((total, school) => total + school.children_count, 0);
   const premiumTotal = premiumDueSchools.reduce((total, school) => total + (school.children_count * premiumPrice), 0);
@@ -505,8 +503,7 @@ router.get('/dashboard/:phone', requireParentSession, wrap(async (req, res) => {
     await autoActivateFromPrepaid(req.db, phone, schoolId);
   }
 
-  const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-  const premiumPrice = parseInt(setting[0]?.setting_value || '200');
+  const premiumPrice = await getPremiumPrice(req.db);
 
   // Multi-school support: summarize every school the parent has children in
   const schoolMap = new Map();
@@ -670,8 +667,7 @@ router.post('/upgrade', requireParentSession, wrap(async (req, res) => {
     return res.status(400).json({ error: 'No active children are linked to this parent account at the selected school.' });
   }
 
-  const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-  const pricePerChild = parseInt(setting[0]?.setting_value || '200', 10);
+  const pricePerChild = await getPremiumPrice(req.db);
   // The server calculates the charge. Never trust an amount supplied by the browser.
   const totalDue = pricePerChild * childCount;
 
@@ -793,8 +789,7 @@ router.get('/premium-status/:phone', wrap(async (req, res) => {
   );
   const childCount = childCountRows[0]?.child_count || 0;
 
-  const [setting] = await req.db.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'premium_price'");
-  const premiumPrice = parseInt(setting[0]?.setting_value || '200');
+  const premiumPrice = await getPremiumPrice(req.db);
 
   // Check if any linked school pays for premium
   let schoolPays = false;
