@@ -296,8 +296,8 @@ async function handleStkCallback(req, res, school_id) {
         [callback.checkoutRequestId]
       );
       await connection.commit();
-      console.error('[STK][UNMATCHED] No pending payment found for', callback.checkoutRequestId);
-      return res.status(200).json({ ResultCode: 0, ResultDesc: 'Callback retained for reconciliation' });
+      console.error('[STK][UNMATCHED] No pending payment found for', callback.checkoutRequestId, '- returning retryable response');
+      return res.status(500).json({ ResultCode: 1, ResultDesc: 'Payment reference not yet available; retry callback' });
     }
 
     await connection.execute(
