@@ -549,7 +549,7 @@ router.post('/:school_id/register', async (req, res) => {
   const callbackKey = await ensureSchoolCallbackKey(req.db, school_id);
   if (!callbackKey) return res.status(500).json({ error: 'Unable to ensure callback key' });
 
-  const baseUrl = process.env.BASE_URL || 'https://sms-backend-r0tn.onrender.com';
+  const baseUrl = require('../services/mpesa').getPublicBaseUrl();
   const mpesa = require('../services/mpesa');
   const result = await mpesa.registerC2BUrls(
     `${baseUrl}/v1/payments/secret/${callbackKey}/v`,
