@@ -493,81 +493,10 @@ router.post('/stkpush', authenticate, async (req, res) => {
   return res.status(502).json({ error: 'M-Pesa STK push failed', detail: result });
 });
 
-// POST /v1/payments/:school_id/callback — Daraja callback per school
+// Legacy school-specific callback path. Route through the same idempotent
+// checkout-correlated handler as the secret callback URLs.
 router.post('/:school_id/callback', async (req, res) => {
-  const { school_id } = req.params;
-  try {
-    const { Body } = req.body;
-    if (!Body || !Body.stkCallback) {
-      return res.status(200).json({ ResultCode: 1, ResultDesc: 'Invalid callback' });
-    }
-
-    const { ResultCode, ResultDesc, CallbackMetadata } = Body.stkCallback;
-    if (ResultCode !== 0) {
-      console.log(`[STK][${school_id}] Payment failed:`, ResultDesc);
-      return res.status(200).json({ ResultCode: 0, ResultDesc: 'Received' });
-    }
-
-    const items = CallbackMetadata?.Item || [];
-    const getVal = (name) => { const item = items.find(i => i.Name === name); return item ? item.Value : null; };
-
-    const phone = (getVal('PhoneNumber') || '').toString();
-    const amount = parseFloat(getVal('Amount') || 0);
-    const receipt = (getVal('MpesaReceiptNumber') || '').toString();
-    const ref = (Body.stkCallback.AccountReference || '').toString();
-
-    console.log(`[STK][${school_id}] ${phone} paid KSh ${amount} — ref ${receipt} (${ref})`);
-
-    await req.db.execute(
-      `INSERT INTO payment_ledger (transaction_reference, amount, parent_phone, student_reference, payment_method, school_id, term, academic_year, logged_at)
-       VALUES (?, ?, ?, ?, 'M-Pesa', ?, ?, ?, NOW())`,
-      [receipt, amount, phone, ref, school_id, Body.stkCallback.term || null, Body.stkCallback.year || null]
-    );
-
-    // Handle bulk premium payment (BLK prefix) — school pays for all students
-    if (ref.startsWith('BLK-')) {
-      const paymentId = parseInt(ref.replace('BLK-', ''), 10);
-      const currentTerm = `Term ${Math.ceil((new Date().getMonth() + 1) / 4)}`;
-      const currentYear = new Date().getFullYear();
-      // Mark the bulk payment as completed
-      await req.db.execute(
-        "UPDATE premium_bulk_payments SET payment_status = 'completed', paid_at = NOW(), transaction_reference = ? WHERE payment_id = ?",
-        [receipt, paymentId]
-      );
-      // Get all parents of active students in this school
-      const [parents] = await req.db.execute(
-        `SELECT DISTINCT spm.parent_phone
-         FROM student_parent_map spm
-         JOIN students s ON spm.student_id = s.student_id
-         WHERE s.school_id = ? AND s.enrollment_status = 'Active'`,
-        [school_id]
-      );
-      const { getNextTermStart } = require('../lib/config');
-      const expiresAt = await getNextTermStart(req.db, school_id);
-      for (const p of parents) {
-        await req.db.execute(
-          'INSERT IGNORE INTO parent_profiles (parent_phone, is_premium) VALUES (?, FALSE)',
-          [p.parent_phone]
-        );
-        await req.db.execute(
-          `INSERT INTO premium_subscriptions (school_id, parent_phone, term, year, payment_model, payment_status, amount, activated_at, expires_at)
-           VALUES (?, ?, ?, ?, 'school', 'paid', 0, NOW(), ?)
-           ON DUPLICATE KEY UPDATE payment_status = 'paid', activated_at = NOW(), expires_at = VALUES(expires_at)`,
-          [school_id, p.parent_phone, currentTerm, currentYear, expiresAt]
-        );
-        await req.db.execute(
-          'UPDATE parent_profiles SET is_premium = TRUE, premium_expires_at = ? WHERE parent_phone = ?',
-          [expiresAt, p.parent_phone]
-        );
-      }
-      console.log(`[BLK][${school_id}] Bulk premium activated for ${parents.length} parents`);
-    }
-
-    res.status(200).json({ ResultCode: 0, ResultDesc: 'Success' });
-  } catch (err) {
-    console.error(`[STK CALLBACK ERROR][${school_id}]`, err.message);
-    res.status(200).json({ ResultCode: 0, ResultDesc: 'Received' });
-  }
+  return handleStkCallback(req, res, String(req.params.school_id));
 });
 
 // POST /v1/payments/:school_id/register — register C2B URLs for this school
@@ -582,11 +511,21 @@ router.post('/:school_id/register', async (req, res) => {
   const callbackKey = await ensureSchoolCallbackKey(req.db, school_id);
   if (!callbackKey) return res.status(500).json({ error: 'Unable to ensure callback key' });
 
+  const school = schoolRows[0];
+  if (!school.mpesa_consumer_key || !school.mpesa_consumer_secret || !school.mpesa_passkey || !school.mpesa_paybill) {
+    return res.status(400).json({ error: 'This school has not completed its M-Pesa configuration' });
+  }
   const baseUrl = require('../services/mpesa').getPublicBaseUrl();
   const mpesa = require('../services/mpesa');
   const result = await mpesa.registerC2BUrls(
     `${baseUrl}/v1/payments/secret/${callbackKey}/v`,
-    `${baseUrl}/v1/payments/secret/${callbackKey}/c`
+    `${baseUrl}/v1/payments/secret/${callbackKey}/c`,
+    {
+      consumerKey: school.mpesa_consumer_key,
+      consumerSecret: school.mpesa_consumer_secret,
+      shortcode: school.mpesa_paybill,
+      env: school.mpesa_environment || 'sandbox'
+    }
   );
   res.json({ ...result, mpesa_callback_key: callbackKey });
 });
