@@ -56,7 +56,7 @@ function fakeDb({ event = null, pendingRows = [], bulkRows = [] } = {}) {
       if (sql.includes('SELECT * FROM mpesa_stk_callbacks')) return [[state.event].filter(Boolean)];
       if (sql.includes('SELECT checkout_request_id FROM mpesa_stk_callbacks')) return [[]];
       if (sql.includes('SELECT txn_id, parent_phone, amount, school_id FROM payment_ledger')) return [state.pendingRows];
-      if (sql.includes('SELECT payment_id, school_id, term, year, amount FROM premium_bulk_payments')) return [state.bulkRows];
+      if (sql.includes('SELECT payment_id, school_id, term, year, amount, transaction_reference FROM premium_bulk_payments')) return [state.bulkRows];
       if (sql.includes("UPDATE payment_ledger SET notes = ?")) {
         state.pendingRows.forEach(row => { row.notes = params[0]; });
         return [{ affectedRows: state.pendingRows.length }];
