@@ -613,7 +613,7 @@ router.post('/pay-selected-subscriptions', async (req, res) => {
         await conn.execute(
           `INSERT INTO payment_ledger (transaction_reference, amount, parent_phone, student_reference, payment_method, school_id, term, academic_year, notes, recorded_by, logged_at)
            VALUES (?, ?, ?, ?, 'M-Pesa-Pending', ?, ?, ?, 'STK_PENDING', ?, NOW())`,
-          [reference, p.amount, p.phone, `SUB-${p.phone}`, school_id, term, year, recorded_by || 'BAZAR']
+          [`${reference}-${p.phone}`, p.amount, p.phone, `SUB-${p.phone}`, school_id, term, year, recorded_by || 'BAZAR']
         );
       }
       await conn.commit();
@@ -641,6 +641,10 @@ router.post('/pay-selected-subscriptions', async (req, res) => {
         'UPDATE premium_bulk_payments SET checkout_request_id = ? WHERE payment_id = ?',
         [stk.CheckoutRequestID, paymentId]
       ).catch(() => {});
+      await req.db.execute(
+        "UPDATE payment_ledger SET checkout_request_id = ? WHERE transaction_reference LIKE CONCAT(?, '-%') AND notes = 'STK_PENDING'",
+        [stk.CheckoutRequestID, reference]
+      );
       return res.json({ success: true, status: 'pending', checkout_request_id: stk.CheckoutRequestID, transaction_reference: reference, amount: totalAmount, total_students: totalStudents, parents: eligibleParentPhones.length });
     }
 
