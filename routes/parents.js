@@ -704,10 +704,11 @@ router.post('/upgrade', requireParentSession, wrap(async (req, res) => {
     try {
       const mpesa = require('../services/mpesa');
       const result = await mpesa.stkPush(phone, totalDue, accountRef, 'Education');
-      if (result.ResponseCode === '0') {
-        // Store the CheckoutRequestID so the Buy Goods callback (no AccountReference) can match this ledger row
+      if (result.ResponseCode === '0' && result.CheckoutRequestID) {
+        // Keep the internal transaction/student reference stable and correlate
+        // callbacks through the dedicated Daraja checkout identifier.
         await req.db.execute(
-          "UPDATE payment_ledger SET student_reference = ? WHERE transaction_reference = ? AND notes = 'STK_PENDING'",
+          "UPDATE payment_ledger SET checkout_request_id = ? WHERE transaction_reference = ? AND notes = 'STK_PENDING'",
           [result.CheckoutRequestID, txnRef]
         );
         console.log(`[MPESA] STK push sent to ${phone} for KSh ${totalDue} ref ${txnRef} checkout ${result.CheckoutRequestID}`);
@@ -718,9 +719,11 @@ router.post('/upgrade', requireParentSession, wrap(async (req, res) => {
           message: `M-Pesa STK push sent to your phone. Enter PIN to pay KSh ${totalDue} for ${childCount || 1} child${childCount === 1 ? '' : 'ren'}.`
         });
       }
+      await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference = ? AND notes = 'STK_PENDING'", [txnRef]);
       console.error('[MPESA] STK push failed:', result);
       return res.status(502).json({ error: 'M-Pesa payment failed', detail: result.errorMessage || 'STK push rejected' });
     } catch (err) {
+      await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference = ? AND notes = 'STK_PENDING'", [txnRef]).catch(() => {});
       console.error('[MPESA] STK push error:', err.message);
       return res.status(502).json({ error: 'M-Pesa service unavailable' });
     }
@@ -728,6 +731,7 @@ router.post('/upgrade', requireParentSession, wrap(async (req, res) => {
 
   // Never simulate payments in production — fail loudly instead
   if (process.env.NODE_ENV === 'production') {
+    await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference = ? AND notes = 'STK_PENDING'", [txnRef]).catch(() => {});
     console.error('[PREMIUM] M-Pesa not configured — refusing simulated upgrade for', phone);
     return res.status(503).json({ error: 'M-Pesa payments are not configured yet. Please contact support.' });
   }
