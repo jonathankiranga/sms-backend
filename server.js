@@ -267,6 +267,13 @@ async function runMigrationsIfNeeded() {
     await ensureColumn('students', 'nemis_number', 'VARCHAR(20) NULL AFTER admission_number');
     await ensureColumn('teachers', 'push_subscription', 'JSON NULL AFTER subjects_taught');
     await ensureColumn('premium_bulk_payments', 'checkout_request_id', 'VARCHAR(100) NULL AFTER transaction_reference');
+    await ensureColumn('payment_ledger', 'checkout_request_id', 'VARCHAR(100) NULL AFTER transaction_reference');
+    const [paymentLedgerIndexes] = await conn.query(
+      "SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='payment_ledger' AND INDEX_NAME='idx_payment_ledger_checkout_status'"
+    );
+    if (!paymentLedgerIndexes.length) {
+      await conn.query('ALTER TABLE payment_ledger ADD INDEX idx_payment_ledger_checkout_status (checkout_request_id, notes(32))');
+    }
 
     // The current terms workflow is versionless: a headteacher accepts once.
     await conn.query("CREATE TABLE IF NOT EXISTS terms_acceptance (teacher_id VARCHAR(40) NOT NULL, accepted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, ip_address VARCHAR(45) NULL, PRIMARY KEY (teacher_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
