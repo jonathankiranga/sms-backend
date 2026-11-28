@@ -248,8 +248,8 @@ async function handleStkCallback(req, res, school_id) {
       }
 
       await connection.execute(
-        "UPDATE payment_ledger SET notes = 'STK_COMPLETED', payment_method = 'M-Pesa' WHERE checkout_request_id = ? AND notes = 'STK_PENDING'",
-        [callback.checkoutRequestId]
+        "UPDATE payment_ledger SET notes = 'STK_COMPLETED', payment_method = 'M-Pesa', mpesa_receipt_number = ? WHERE checkout_request_id = ? AND notes = 'STK_PENDING'",
+        [callback.receipt, callback.checkoutRequestId]
       );
     }
 
