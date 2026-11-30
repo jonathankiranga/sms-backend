@@ -224,7 +224,7 @@ async function handleStkCallback(req, res, school_id) {
     }
 
     const [pendingRows] = await connection.execute(
-      "SELECT txn_id, parent_phone, amount, school_id FROM payment_ledger WHERE checkout_request_id = ? AND notes = 'STK_PENDING' ORDER BY txn_id FOR UPDATE",
+      "SELECT txn_id, parent_phone, parent_account_id, amount, school_id, term, academic_year FROM payment_ledger WHERE checkout_request_id = ? AND notes = 'STK_PENDING' ORDER BY txn_id FOR UPDATE",
       [callback.checkoutRequestId]
     );
     const [bulkRows] = await connection.execute(
@@ -250,13 +250,21 @@ async function handleStkCallback(req, res, school_id) {
         throw new Error(`Callback amount mismatch for ${callback.checkoutRequestId}: expected ${expectedAmount}, received ${callback.amount}`);
       }
 
-      const { applyParentPayment } = require('../lib/subscriptions');
+      const { applyParentPayment, applySponsoredParentAccountPayment } = require('../lib/subscriptions');
       for (const row of pendingRows) {
         const ledgerSchoolId = row.school_id ? String(row.school_id) : null;
         if (ledgerSchoolId && school_id && ledgerSchoolId !== String(school_id)) {
           throw new Error('M-Pesa callback school does not match the pending payment school');
         }
-        await applyParentPayment(connection, row.parent_phone, Number(row.amount), ledgerSchoolId || school_id || null);
+        if (row.parent_account_id) {
+          await applySponsoredParentAccountPayment(
+            connection, row.parent_account_id, row.parent_phone,
+            Number(row.amount), ledgerSchoolId || school_id || null,
+            row.term, row.academic_year
+          );
+        } else {
+          await applyParentPayment(connection, row.parent_phone, Number(row.amount), ledgerSchoolId || school_id || null);
+        }
       }
 
       await connection.execute(
