@@ -131,13 +131,34 @@ router.delete('/:fee_id', requireFeeStaff, async (req, res) => {
 
 // POST /api/fees/assign — assign fee to class or student
 router.post('/assign', requireFeeStaff, async (req, res) => {
-  const { fee_id, class_id, student_id, adjusted_amount, waived } = req.body;
+  const { fee_id, class_id, student_id, waived } = req.body;
   if (!fee_id) return res.status(400).json({ error: 'fee_id required' });
-  await req.db.execute(
-    'INSERT INTO fee_assignments (fee_id, class_id, student_id, adjusted_amount, waived) VALUES (?, ?, ?, ?, ?)',
-    [fee_id, class_id || null, student_id || null, adjusted_amount || null, waived || false]
+  if (!!class_id === !!student_id) {
+    return res.status(400).json({ error: 'Choose exactly one class or learner for this fee assignment' });
+  }
+  const [feeRows] = await req.db.execute(
+    'SELECT fee_id, is_optional FROM fee_structures WHERE fee_id = ? AND school_id = ? LIMIT 1',
+    [fee_id, req.staff.school_id]
   );
-  res.json({ assigned: true });
+  if (!feeRows.length) return res.status(404).json({ error: 'Fee item not found' });
+  if (student_id && !feeRows[0].is_optional) {
+    return res.status(400).json({ error: 'Compulsory fees are configured by class; only optional packages can be assigned to an individual learner' });
+  }
+  const targetColumn = class_id ? 'class_id' : 'student_id';
+  const targetValue = class_id || student_id;
+  const [existing] = await req.db.execute(
+    `SELECT assignment_id FROM fee_assignments WHERE fee_id = ? AND ${targetColumn} = ? LIMIT 1`,
+    [fee_id, targetValue]
+  );
+  if (existing.length) {
+    await req.db.execute('UPDATE fee_assignments SET waived = ?, adjusted_amount = NULL WHERE assignment_id = ?', [waived ? 1 : 0, existing[0].assignment_id]);
+  } else {
+    await req.db.execute(
+      'INSERT INTO fee_assignments (fee_id, class_id, student_id, adjusted_amount, waived) VALUES (?, ?, ?, NULL, ?)',
+      [fee_id, class_id || null, student_id || null, waived ? 1 : 0]
+    );
+  }
+  res.json({ assigned: true, amount: Number(feeRows[0].amount || 0) });
 });
 
 // POST /api/fees/unassign — remove a fee assignment
@@ -160,28 +181,38 @@ router.get('/statement/:student_id/:term/:year', requireFeeStatementAccess, asyn
   const { student_id, term, year } = req.params;
   const [fees] = await req.db.execute(
     `SELECT f.fee_id, f.fee_name, f.amount, f.is_optional,
-            fa.adjusted_amount, fa.waived
+            CASE
+              WHEN EXISTS (
+                SELECT 1 FROM fee_assignments sa
+                WHERE sa.fee_id = f.fee_id AND sa.student_id = ?
+              ) THEN COALESCE((
+                SELECT MAX(sa.waived) FROM fee_assignments sa
+                WHERE sa.fee_id = f.fee_id AND sa.student_id = ?
+              ), 0)
+              ELSE COALESCE((
+                SELECT MAX(ca.waived) FROM fee_assignments ca
+                WHERE ca.fee_id = f.fee_id AND ca.class_id = st.class_id
+              ), 0)
+            END AS waived,
+            f.amount AS effective_amount
      FROM fee_structures f
-     LEFT JOIN fee_assignments fa ON f.fee_id = fa.fee_id AND (fa.student_id = ? OR fa.class_id = (SELECT class_id FROM students WHERE student_id = ?))
-     WHERE f.school_id = (SELECT school_id FROM students WHERE student_id = ?)
-       AND f.term = ? AND f.academic_year = ?
-       AND (f.is_optional = FALSE OR fa.assignment_id IS NOT NULL)
+     JOIN students st ON st.student_id = ?
+     WHERE f.school_id = st.school_id AND f.term = ? AND f.academic_year = ?
+       AND (
+         (f.is_optional = FALSE AND (
+           NOT EXISTS (SELECT 1 FROM fee_assignments anyfa WHERE anyfa.fee_id = f.fee_id)
+           OR EXISTS (SELECT 1 FROM fee_assignments cfa WHERE cfa.fee_id = f.fee_id AND cfa.class_id = st.class_id)
+         ))
+         OR
+         (f.is_optional = TRUE AND EXISTS (
+           SELECT 1 FROM fee_assignments ofa
+           WHERE ofa.fee_id = f.fee_id
+             AND (ofa.class_id = st.class_id OR ofa.student_id = st.student_id)
+         ))
+       )
      ORDER BY f.fee_name`,
     [student_id, student_id, student_id, term, year]
   );
-  const [paidRows] = await req.db.execute(
-    `SELECT COALESCE(SUM(amount), 0) AS total_paid
-     FROM payment_ledger
-     WHERE student_reference = ? AND school_id = (SELECT school_id FROM students WHERE student_id = ?)
-       AND term = ? AND academic_year = ? AND reversed_at IS NULL`,
-    [student_id, student_id, term, year]
-  );
-  const total_paid = parseFloat(paidRows[0]?.total_paid || 0);
-  const items = fees.map(f => ({
-    ...f,
-    effective_amount: f.waived ? 0 : (f.adjusted_amount || f.amount),
-  }));
-  const total_due = items.reduce((s, i) => s + i.effective_amount, 0);
 
   // Fetch school contact to include on fee statement
   const [studentInfo] = await req.db.execute('SELECT school_id FROM students WHERE student_id = ?', [student_id]);
