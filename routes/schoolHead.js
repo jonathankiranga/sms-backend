@@ -481,9 +481,6 @@ router.post('/:schoolId/students/import', async (req, res) => {
   if (classRows.length === 0) return res.status(400).json({ error: 'Class not found for this school' });
 
   const nationalIdSecret = process.env.PARENT_NATIONAL_ID_SECRET;
-  if (!nationalIdSecret) {
-    return res.status(503).json({ error: 'Parent identity matching is not configured. Set PARENT_NATIONAL_ID_SECRET before importing parent details.' });
-  }
 
   const normalizeParentPhone = value => {
     const entered = String(value || '').trim().replace(/[ -]/g, '');
@@ -554,6 +551,9 @@ router.post('/:schoolId/students/import', async (req, res) => {
       errors++; row_errors.push({ row: rowIndex + 1, error: 'Student full_name is required' }); continue;
     }
     const hasParentData = !!(parent_name || nationalIdRaw || parentPhoneRaw);
+    if (hasParentData && !nationalIdSecret) {
+      errors++; row_errors.push({ row: rowIndex + 1, error: 'Parent identity matching is not configured on the server' }); continue;
+    }
     if (hasParentData && (!parent_name || !/^\d{5,20}$/.test(nationalId) || (parentPhoneRaw && !parent_phone))) {
       errors++;
       row_errors.push({ row: rowIndex + 1, error: 'Parent details require parent_name, a valid parent_national_id (5–20 digits), and a valid phone when supplied' });
