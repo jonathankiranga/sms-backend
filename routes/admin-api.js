@@ -113,7 +113,7 @@ async function requireAuth(req, res, next) {
   if (auth.startsWith('Bearer ')) {
     const sessionId = auth.split(' ')[1];
     const [rows] = await req.db.execute(
-      'SELECT email, phone, verified, expires_at FROM otp_sessions WHERE session_id = ?',
+      'SELECT email, phone, verified, expires_at FROM otp_sessions WHERE session_id = ? AND code REGEXP \'^[0-9]{6}$\'',
       [sessionId]
     );
     if (rows.length > 0 && rows[0].verified && rows[0].expires_at && new Date(rows[0].expires_at) > new Date()) {
