@@ -486,7 +486,7 @@ router.post('/schools/setup', async (req, res) => {
     const schoolId = await generateUniqueId(conn, 'SCH', 'schools', 'school_id');
 
     // Sales representative is independent of the headteacher.
-    // Select an existing rep, create a new rep explicitly, or leave the school unassigned.
+    // Select an existing rep or create a new rep explicitly.
     if (sales_rep_id && sales_rep && sales_rep.full_name) {
       throw new Error('Choose an existing sales representative or create a new one, not both.');
     }
@@ -562,7 +562,7 @@ router.post('/schools/setup', async (req, res) => {
     }
 
     // Learning areas + KICD strands/sub-strands per level — use shared CBC seed module
-    const { seedLearningAreas, seedStrands, seedTerms, seedRubric, seedExamSessions, seedFees } = require('../lib/cbcSeedData');
+    const { seedLearningAreas, seedStrands, seedTerms, seedRubric, seedExamSessions } = require('../lib/cbcSeedData');
     await seedLearningAreas(conn, schoolId);
     await seedStrands(conn, schoolId);
 
@@ -614,8 +614,8 @@ router.post('/schools/setup', async (req, res) => {
 
 // ─── SEED STRUCTURAL DATA FOR AN EXISTING SCHOOL ─────────────────────────────
 // POST /admin/api/schools/:id/seed-structure
-// Seeds CBC learning areas, sub-areas, terms, rubric, fee structures, and exam
-// sessions for a school that already has classes. Safe to re-run — skips anything
+// Seeds CBC learning areas, sub-areas, terms, rubric, and exam sessions for a
+// school that already has classes. Fee defaults are not seeded. Safe to re-run — skips anything
 // that already exists. No students/teachers are created.
 // Body: { year?: number }
 router.post('/schools/:id/seed-structure', async (req, res) => {
