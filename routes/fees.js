@@ -151,10 +151,10 @@ router.post('/assign', requireFeeStaff, async (req, res) => {
     [fee_id, targetValue]
   );
   if (existing.length) {
-    await req.db.execute('UPDATE fee_assignments SET waived = ?, adjusted_amount = NULL WHERE assignment_id = ?', [waived ? 1 : 0, existing[0].assignment_id]);
+    await req.db.execute('UPDATE fee_assignments SET waived = ? WHERE assignment_id = ?', [waived ? 1 : 0, existing[0].assignment_id]);
   } else {
     await req.db.execute(
-      'INSERT INTO fee_assignments (fee_id, class_id, student_id, adjusted_amount, waived) VALUES (?, ?, ?, NULL, ?)',
+      'INSERT INTO fee_assignments (fee_id, class_id, student_id, waived) VALUES (?, ?, ?, ?)',
       [fee_id, class_id || null, student_id || null, waived ? 1 : 0]
     );
   }
