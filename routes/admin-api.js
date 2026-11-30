@@ -14,10 +14,10 @@ function genId(prefix) {
 }
 
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'jonathankiranga@gmail.com').trim().toLowerCase();
-const ADMIN_PHONE = (process.env.ADMIN_PHONE || '254725999521').replace(/\\D/g, '');
+const ADMIN_PHONE = (process.env.ADMIN_PHONE || '254725999521').replace(/\D/g, '');
 
 function normalizeAdminPhone(value) {
-  let phone = String(value || '').trim().replace(/[\\s()-]/g, '');
+  let phone = String(value || '').trim().replace(/[\s()-]/g, '');
   if (phone.startsWith('+')) phone = phone.slice(1);
   if (phone.startsWith('0')) phone = '254' + phone.slice(1);
   return phone;
@@ -64,7 +64,7 @@ router.post('/request-otp', async (req, res) => {
         throw new Error(delivery && delivery.error ? String(delivery.error) : 'Africa\'s Talking did not confirm SMS delivery.');
       }
       const recipient = delivery.SMSMessageData && delivery.SMSMessageData.Recipients && delivery.SMSMessageData.Recipients[0];
-      if (!recipient || !(['success', 'queued'].includes(String(recipient.status || '').toLowerCase()) || ['100', '101'].includes(String(recipient.statusCode || '')))) {
+      if (!recipient || !(['success', 'sent', 'queued'].includes(String(recipient.status || '').toLowerCase()) || ['100', '101', '102'].includes(String(recipient.statusCode || '')))) {
         throw new Error(recipient && recipient.status ? 'Africa\'s Talking SMS status: ' + recipient.status : 'Africa\'s Talking did not confirm SMS delivery.');
       }
     }
@@ -85,7 +85,7 @@ router.post('/request-otp', async (req, res) => {
 router.post('/verify-otp', async (req, res) => {
   const sessionId = String(req.body.session_id || '').trim();
   const code = String(req.body.code || '').trim();
-  if (!sessionId || !/^\\d{6}$/.test(code)) {
+  if (!sessionId || !/^\d{6}$/.test(code)) {
     return res.status(400).json({ error: 'Enter the six-digit verification code.' });
   }
 
