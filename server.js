@@ -41,6 +41,43 @@ const defaultOrigins = 'https://teacher-frontend.vercel.app,https://parent-front
 const configuredOrigins = (process.env.CORS_ORIGIN || '').split(',').map(o => o.trim()).filter(Boolean);
 const allowedOrigins = [...new Set([...configuredOrigins, ...defaultOrigins.split(',')])];
 
+function isAllowedOrigin(origin) {
+  return allowedOrigins.includes(origin) ||
+    /^https:\/\/.*jonathankirangas-projects\.vercel\.app$/.test(origin) ||
+    /^https:\/\/.*\.vercel\.app$/.test(origin);
+}
+
+// Handle browser preflight requests before any other middleware or route.
+// This explicitly returns the CORS headers required for the admin OTP POST.
+app.use((req, res, next) => {
+  if (req.method !== 'OPTIONS') return next();
+
+  const origin = req.headers.origin;
+  if (!origin || !isAllowedOrigin(origin)) {
+    return res.status(403).json({ error: 'Origin not allowed by CORS' });
+  }
+
+  const requestedHeaders = (req.headers['access-control-request-headers'] || '')
+    .split(',')
+    .map(header => header.trim().toLowerCase())
+    .filter(Boolean);
+  const permittedHeaders = new Set(['content-type', 'authorization', 'x-requested-with']);
+  if (requestedHeaders.some(header => !permittedHeaders.has(header))) {
+    return res.status(400).json({ error: 'Requested CORS header is not permitted' });
+  }
+
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, PUT, PATCH, OPTIONS');
+  if (requestedHeaders.length) {
+    res.setHeader('Access-Control-Allow-Headers', requestedHeaders.join(', '));
+  }
+  res.setHeader('Access-Control-Max-Age', '600');
+  res.vary('Origin');
+  res.vary('Access-Control-Request-Method');
+  res.vary('Access-Control-Request-Headers');
+  return res.status(204).end();
+});
+
 app.use(helmet({
   contentSecurityPolicy: false  // CSP handled by frontend, not the API server
 }));
@@ -55,11 +92,7 @@ const otpLimiter = rateLimit({
 app.use(cors({
   origin: (origin, callback) => {
     if (!origin) return callback(null, true); // allow non-browser requests
-    // Allow exact configured origins
-    if (allowedOrigins.includes(origin)) return callback(null, true);
-    // Allow any Vercel preview deployment for this project
-    if (/^https:\/\/.*jonathankirangas-projects\.vercel\.app$/.test(origin)) return callback(null, true);
-    if (/^https:\/\/.*\.vercel\.app$/.test(origin)) return callback(null, true);
+    if (isAllowedOrigin(origin)) return callback(null, true);
     callback(new Error(`Origin ${origin} not allowed by CORS`));
   },
   methods: ['GET', 'POST', 'DELETE', 'PUT', 'PATCH']
