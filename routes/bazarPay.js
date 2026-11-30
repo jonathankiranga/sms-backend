@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const { getPremiumPrice } = require('../lib/premium-pricing');
 const { ensureSchoolCallbackKey } = require('./payments');
 const { readSession, resolveStaff } = require('../lib/staffAuth');
@@ -467,79 +468,130 @@ router.get('/report', async (req, res) => {
 // GET /api/bazar-pay/parent-subscriptions — list all parents with subscription status
 // Allows bazar to see who has paid and who hasn't, and pay on behalf of those who haven't
 router.get('/parent-subscriptions', async (req, res) => {
-  const { school_id, term, year } = req.query;
-  if (!school_id || !term || !year) return res.status(400).json({ error: 'school_id, term, year required' });
+  const school_id = req.bursar.school_id;
+  const { term, year } = req.query;
+  if (!term || !year) return res.status(400).json({ error: 'term and year required' });
 
-  // Get all unique parents linked to active students at this school
   const [parents] = await req.db.execute(
     `SELECT
-      spm.parent_phone,
-      pp.full_name AS parent_name,
-      pp.is_premium,
-      pp.premium_expires_at,
-      GROUP_CONCAT(s.full_name ORDER BY s.full_name SEPARATOR ', ') AS children_names,
-      GROUP_CONCAT(s.student_id ORDER BY s.full_name SEPARATOR ',') AS child_ids,
-      COUNT(s.student_id) AS child_count
-    FROM student_parent_map spm
-    JOIN students s ON spm.student_id = s.student_id AND s.school_id = ? AND s.enrollment_status = 'Active'
-    LEFT JOIN parent_profiles pp ON spm.parent_phone = pp.parent_phone
-    GROUP BY spm.parent_phone, pp.full_name, pp.is_premium, pp.premium_expires_at
-    ORDER BY pp.full_name, spm.parent_phone`,
+       pa.parent_account_id,
+       pa.canonical_parent_phone AS parent_phone,
+       COALESCE(NULLIF(pa.full_name, ''), MAX(pp.full_name), 'Unknown') AS parent_name,
+       GROUP_CONCAT(DISTINCT s.full_name ORDER BY s.full_name SEPARATOR ', ') AS children_names,
+       GROUP_CONCAT(DISTINCT s.student_id ORDER BY s.full_name SEPARATOR ',') AS child_ids,
+       COUNT(DISTINCT s.student_id) AS child_count
+     FROM parent_student_relationships r
+     JOIN parent_accounts pa ON pa.parent_account_id = r.parent_account_id
+     JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
+     LEFT JOIN parent_profiles pp ON pp.parent_account_id = pa.parent_account_id
+     WHERE r.school_id = ? AND r.status = 'active' AND s.enrollment_status = 'Active'
+     GROUP BY pa.parent_account_id, pa.canonical_parent_phone, pa.full_name
+     ORDER BY parent_name, pa.parent_account_id`,
     [school_id]
   );
 
-  // Parents whose children have any non-reversed school-fee payment this term/year
   const [feePaid] = await req.db.execute(
-    `SELECT DISTINCT spm.parent_phone
-     FROM student_parent_map spm
-     JOIN payment_ledger pl ON pl.student_reference = spm.student_id
-     WHERE pl.school_id = ? AND pl.term = ? AND pl.academic_year = ? AND pl.reversed_at IS NULL`,
-    [school_id, term, year]
+    `SELECT DISTINCT r.parent_account_id
+     FROM parent_student_relationships r
+     JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
+     JOIN payment_ledger pl ON pl.student_reference = s.student_id
+     WHERE r.school_id = ? AND r.status = 'active'
+       AND pl.school_id = ? AND pl.term = ? AND pl.academic_year = ?
+       AND pl.reversed_at IS NULL AND pl.student_reference NOT LIKE 'SUB-%'`,
+    [school_id, school_id, term, year]
   );
-  const feePaidPhones = new Set(feePaid.map(r => r.parent_phone));
+  const feePaidAccounts = new Set(feePaid.map(row => String(row.parent_account_id)));
 
   const [activeSubs] = await req.db.execute(
-    `SELECT parent_phone
+    `SELECT parent_account_id, parent_phone
      FROM premium_subscriptions
      WHERE school_id = ? AND term = ? AND year = ? AND payment_status = 'paid'
        AND (expires_at IS NULL OR expires_at > NOW())`,
     [school_id, term, year]
   );
-  const activeParentPhones = new Set(activeSubs.map(s => s.parent_phone));
-
-  // Get app_settings for price
+  const activeAccountIds = new Set(activeSubs.filter(row => row.parent_account_id).map(row => String(row.parent_account_id)));
+  const activePhones = new Set(activeSubs.filter(row => row.parent_phone).map(row => String(row.parent_phone)));
   const pricePerChild = await getPremiumPrice(req.db);
 
-  const result = parents.map(p => {
-    const activeFromSubscriptions = activeParentPhones.has(p.parent_phone);
-    // is_premium is a legacy profile-wide flag. It must never unlock
-    // subscriptions in a different school; only the school-scoped ledger counts.
-    const isActive = activeFromSubscriptions;
-    const feesPaid = feePaidPhones.has(p.parent_phone);
+  const result = parents.map(parent => {
+    const isActive = activeAccountIds.has(String(parent.parent_account_id)) ||
+      (parent.parent_phone && activePhones.has(String(parent.parent_phone)));
+    const feesPaid = feePaidAccounts.has(String(parent.parent_account_id));
     return {
-      parent_phone: p.parent_phone,
-      parent_name: p.parent_name || 'Unknown',
-      child_count: p.child_count,
-      children_names: p.children_names,
-      child_ids: p.child_ids || '',
+      parent_account_id: parent.parent_account_id,
+      parent_phone: parent.parent_phone || null,
+      has_phone: !!parent.parent_phone,
+      parent_name: parent.parent_name || 'Unknown',
+      child_count: Number(parent.child_count || 0),
+      children_names: parent.children_names || '',
+      child_ids: parent.child_ids || '',
       is_active: isActive,
       fees_paid: feesPaid,
       cashback_candidate: feesPaid && !isActive,
-      premium_expires_at: p.premium_expires_at,
-      amount_due: isActive ? 0 : pricePerChild * p.child_count,
+      amount_due: isActive ? 0 : pricePerChild * Number(parent.child_count || 0),
       price_per_child: pricePerChild
     };
   });
   result.sort((a, b) => (b.cashback_candidate ? 1 : 0) - (a.cashback_candidate ? 1 : 0) || a.parent_name.localeCompare(b.parent_name));
+
+  const [availableStudents] = await req.db.execute(
+    `SELECT s.student_id, s.full_name, c.class_name
+     FROM students s LEFT JOIN classes c ON c.class_id = s.class_id
+     WHERE s.school_id = ? AND s.enrollment_status = 'Active'
+     ORDER BY c.class_name, s.full_name`,
+    [school_id]
+  );
+
   const summary = {
     total_parents: result.length,
-    active: result.filter(p => p.is_active).length,
-    unpaid: result.filter(p => !p.is_active).length,
-    cashback_candidates: result.filter(p => p.cashback_candidate).length,
-    total_outstanding: result.filter(p => !p.is_active).reduce((sum, p) => sum + p.amount_due, 0)
+    active: result.filter(parent => parent.is_active).length,
+    unpaid: result.filter(parent => !parent.is_active).length,
+    cashback_candidates: result.filter(parent => parent.cashback_candidate).length,
+    total_outstanding: result.filter(parent => !parent.is_active).reduce((sum, parent) => sum + parent.amount_due, 0)
   };
+  res.json({ parents: result, summary, available_students: availableStudents });
+});
 
-  res.json({ parents: result, summary });
+// POST /api/bazar-pay/parent-subscriptions/create-parent — register a parent with no phone.
+router.post('/parent-subscriptions/create-parent', async (req, res) => {
+  const { parent_name, student_ids } = req.body;
+  const name = String(parent_name || '').trim();
+  const ids = Array.isArray(student_ids) ? [...new Set(student_ids.map(id => String(id).trim()).filter(Boolean))] : [];
+  if (!name || !ids.length) return res.status(400).json({ error: 'Parent name and at least one learner are required' });
+  if (name.length > 100) return res.status(400).json({ error: 'Parent name must be 100 characters or fewer' });
+
+  const placeholders = ids.map(() => '?').join(',');
+  const [students] = await req.db.execute(
+    `SELECT student_id FROM students
+     WHERE school_id = ? AND enrollment_status = 'Active' AND student_id IN (${placeholders})`,
+    [req.bursar.school_id, ...ids]
+  );
+  if (students.length !== ids.length) return res.status(400).json({ error: 'One or more selected learners are not active learners at your school' });
+
+  const connection = await req.db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const identityKey = 'bazar-no-phone:' + req.bursar.school_id + ':' + crypto.randomBytes(16).toString('hex');
+    const [account] = await connection.execute(
+      'INSERT INTO parent_accounts (identity_key, canonical_parent_phone, full_name) VALUES (?, NULL, ?)',
+      [identityKey, name]
+    );
+    for (const studentId of ids) {
+      await connection.execute(
+        `INSERT INTO parent_student_relationships
+         (parent_account_id, student_id, school_id, relationship_type, status)
+         VALUES (?, ?, ?, 'Parent/Guardian', 'active')`,
+        [account.insertId, studentId, req.bursar.school_id]
+      );
+    }
+    await connection.commit();
+    res.status(201).json({ success: true, parent_account_id: account.insertId, parent_name: name });
+  } catch (err) {
+    await connection.rollback();
+    throw err;
+  } finally {
+    connection.release();
+  }
 });
 
 // POST /api/bazar-pay/pay-bulk-subscriptions — bazar/vendor pays for all unpaid parents via a single STK push
@@ -631,101 +683,116 @@ router.post('/pay-bulk-subscriptions', async (req, res) => {
 
 // POST /api/bazar-pay/pay-selected-subscriptions — bazar/vendor pays for selected parents via a single STK push
 router.post('/pay-selected-subscriptions', async (req, res) => {
-  const { school_id, term, year, parent_phones, school_phone, recorded_by } = req.body;
+  const { term, year, parent_account_ids, school_phone, recorded_by } = req.body;
   let paymentId = null;
   let reference = null;
-  if (!school_id || !term || !year || !Array.isArray(parent_phones) || parent_phones.length === 0 || !school_phone) {
-    return res.status(400).json({ error: 'school_id, term, year, parent_phones (non-empty array), school_phone required' });
+  const accountIds = Array.isArray(parent_account_ids)
+    ? [...new Set(parent_account_ids.map(value => Number(value)).filter(value => Number.isInteger(value) && value > 0))]
+    : [];
+  const phone = String(school_phone || '').trim();
+  if (!term || !year || !accountIds.length || !phone) {
+    return res.status(400).json({ error: 'term, year, parent_account_ids and school_phone are required' });
   }
+  if (accountIds.length > 200) return res.status(400).json({ error: 'Select no more than 200 parents per payment' });
 
   try {
+    const schoolId = req.bursar.school_id;
     const pricePerChild = await getPremiumPrice(req.db);
-
-    const [activeSubs] = await req.db.execute(
-      `SELECT parent_phone
-       FROM premium_subscriptions
-       WHERE school_id = ? AND term = ? AND year = ? AND payment_status = 'paid'
-         AND (expires_at IS NULL OR expires_at > NOW())`,
-      [school_id, term, year]
-    );
-    const activeParentPhones = new Set(activeSubs.map(s => s.parent_phone));
-
-    // Dedupe: reject if any of the selected parent phones already have a pending STK entry for this school/term/year
-    const placeholders = parent_phones.map(() => '?').join(',');
-    const pendingParams = [...parent_phones, school_id, term, year];
+    const placeholders = accountIds.map(() => '?').join(',');
     const [pendingRows] = await req.db.execute(
-      `SELECT DISTINCT parent_phone FROM payment_ledger WHERE parent_phone IN (${placeholders}) AND school_id = ? AND term = ? AND academic_year = ? AND notes = 'STK_PENDING'`,
-      pendingParams
+      `SELECT DISTINCT parent_account_id FROM payment_ledger
+       WHERE parent_account_id IN (${placeholders}) AND school_id = ?
+         AND term = ? AND academic_year = ? AND notes = 'STK_PENDING'`,
+      [...accountIds, schoolId, term, year]
     );
-    if (pendingRows.length > 0) {
-      const pendingPhones = pendingRows.map(r => r.parent_phone);
-      return res.status(409).json({ error: 'Some selected parents already have a pending STK submission', pending_phones: pendingPhones });
+    if (pendingRows.length) {
+      return res.status(409).json({
+        error: 'Some selected parents already have a pending subscription payment',
+        parent_account_ids: pendingRows.map(row => row.parent_account_id)
+      });
     }
 
-    const eligibleParentPhones = parent_phones.filter(phone => !activeParentPhones.has(phone));
-    if (eligibleParentPhones.length === 0) {
-      return res.json({ success: true, message: 'All selected parents are already paid for this term/year', activated: 0 });
-    }
+    const [activeRows] = await req.db.execute(
+      `SELECT parent_account_id, parent_phone FROM premium_subscriptions
+       WHERE school_id = ? AND term = ? AND year = ? AND payment_status = 'paid'
+         AND (expires_at IS NULL OR expires_at > NOW())
+         AND (parent_account_id IN (${placeholders}) OR parent_phone IN (
+           SELECT canonical_parent_phone FROM parent_accounts WHERE parent_account_id IN (${placeholders}) AND canonical_parent_phone IS NOT NULL
+         ))`,
+      [schoolId, term, year, ...accountIds, ...accountIds]
+    );
+    const activeIds = new Set(activeRows.filter(row => row.parent_account_id).map(row => String(row.parent_account_id)));
+    const activePhones = new Set(activeRows.filter(row => row.parent_phone).map(row => String(row.parent_phone)));
 
-    // Calculate amount per parent (based on child count at this school)
-    const parentDetails = [];
-    for (const phone of eligibleParentPhones) {
-      const [childRows] = await req.db.execute(
-        `SELECT COUNT(*) AS cnt FROM student_parent_map spm JOIN students s ON spm.student_id = s.student_id WHERE spm.parent_phone = ? AND s.school_id = ? AND s.enrollment_status = 'Active'`,
-        [phone, school_id]
+    const details = [];
+    for (const accountId of accountIds) {
+      const [accounts] = await req.db.execute(
+        'SELECT parent_account_id, canonical_parent_phone FROM parent_accounts WHERE parent_account_id = ? LIMIT 1',
+        [accountId]
       );
-      const childCount = Number(childRows[0]?.cnt || 0);
-      if (childCount <= 0) {
-        return res.status(400).json({ error: `Selected parent ${phone} has no active children at this school` });
-      }
-      const amount = pricePerChild * childCount;
-      parentDetails.push({ phone, childCount, amount });
+      if (!accounts.length) return res.status(400).json({ error: 'A selected parent account no longer exists' });
+      const parent = accounts[0];
+      if (activeIds.has(String(accountId)) || (parent.canonical_parent_phone && activePhones.has(String(parent.canonical_parent_phone)))) continue;
+
+      const [children] = await req.db.execute(
+        `SELECT COUNT(DISTINCT s.student_id) AS child_count
+         FROM parent_student_relationships r
+         JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
+         WHERE r.parent_account_id = ? AND r.school_id = ?
+           AND r.status = 'active' AND s.enrollment_status = 'Active'`,
+        [accountId, schoolId]
+      );
+      const childCount = Number(children[0]?.child_count || 0);
+      if (!childCount) return res.status(400).json({ error: 'A selected parent has no active learners at this school' });
+      details.push({
+        accountId,
+        parentPhone: parent.canonical_parent_phone || null,
+        childCount,
+        amount: Number(pricePerChild) * childCount
+      });
     }
 
-    const totalStudents = parentDetails.reduce((sum, p) => sum + p.childCount, 0);
-    const totalAmount = parentDetails.reduce((sum, p) => sum + p.amount, 0);
+    if (!details.length) return res.json({ success: true, status: 'completed', message: 'All selected parents already have active subscriptions', activated: 0 });
 
-    // Insert premium_bulk_payments record for tracking
-    const [resIns] = await req.db.execute(
-      `INSERT INTO premium_bulk_payments (school_id, term, year, amount, total_students, initiated_by_phone, payment_status)
+    const totalStudents = details.reduce((sum, parent) => sum + parent.childCount, 0);
+    const totalAmount = details.reduce((sum, parent) => sum + parent.amount, 0);
+    const [bulk] = await req.db.execute(
+      `INSERT INTO premium_bulk_payments
+       (school_id, term, year, amount, total_students, initiated_by_phone, payment_status)
        VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
-      [school_id, term, year, totalAmount, totalStudents, recorded_by || school_phone]
+      [schoolId, term, year, totalAmount, totalStudents, recorded_by || phone]
     );
-    paymentId = resIns.insertId;
+    paymentId = bulk.insertId;
     reference = `BAZPAY-${paymentId}`;
 
-    // Insert STK_PENDING payment_ledger rows for each selected parent with same reference
-    const conn = await req.db.getConnection();
+    const connection = await req.db.getConnection();
     try {
-      await conn.beginTransaction();
-      for (const p of parentDetails) {
-        await conn.execute(
-          `INSERT INTO payment_ledger (transaction_reference, amount, parent_phone, student_reference, payment_method, school_id, term, academic_year, notes, recorded_by, logged_at)
-           VALUES (?, ?, ?, ?, 'M-Pesa-Pending', ?, ?, ?, 'STK_PENDING', ?, NOW())`,
-          [`${reference}-${p.phone}`, p.amount, p.phone, `SUB-${p.phone}`, school_id, term, year, recorded_by || 'BAZAR']
+      await connection.beginTransaction();
+      for (const parent of details) {
+        await connection.execute(
+          `INSERT INTO payment_ledger
+           (transaction_reference, amount, parent_phone, parent_account_id, student_reference,
+            payment_method, school_id, term, academic_year, notes, recorded_by, logged_at)
+           VALUES (?, ?, ?, ?, ?, 'M-Pesa-Pending', ?, ?, ?, 'STK_PENDING', ?, NOW())`,
+          [`${reference}-${parent.accountId}`, parent.amount, parent.parentPhone, parent.accountId,
+            `SUB-ACCOUNT-${parent.accountId}`, schoolId, term, year, recorded_by || 'BAZAR']
         );
       }
-      await conn.commit();
+      await connection.commit();
     } catch (err) {
-      await conn.rollback();
+      await connection.rollback();
       throw err;
     } finally {
-      conn.release();
+      connection.release();
     }
 
-    // Ensure school has callback key
-    const [schoolRows] = await req.db.execute('SELECT mpesa_callback_key FROM schools WHERE school_id = ?', [school_id]);
-    const callbackKey = schoolRows[0]?.mpesa_callback_key || await ensureSchoolCallbackKey(req.db, school_id);
-
-    // Initiate STK push to school office phone
+    const [schoolRows] = await req.db.execute('SELECT mpesa_callback_key FROM schools WHERE school_id = ?', [schoolId]);
+    const callbackKey = schoolRows[0]?.mpesa_callback_key || await ensureSchoolCallbackKey(req.db, schoolId);
     const mpesa = require('../services/mpesa');
-    const stk = await mpesa.stkPush(school_phone, totalAmount, reference, 'School selected subscriptions payment', { callbackKey });
-
-    // Store the transaction reference in the bulk tracking row
+    const stk = await mpesa.stkPush(phone, totalAmount, reference, 'Bursar-sponsored parent subscriptions', { callbackKey });
     await req.db.execute('UPDATE premium_bulk_payments SET transaction_reference = ? WHERE payment_id = ?', [reference, paymentId]);
 
     if (stk.ResponseCode === '0' && stk.CheckoutRequestID) {
-      // Store the CheckoutRequestID so payment-status polling can resolve it
       await req.db.execute(
         'UPDATE premium_bulk_payments SET checkout_request_id = ? WHERE payment_id = ?',
         [stk.CheckoutRequestID, paymentId]
@@ -734,17 +801,20 @@ router.post('/pay-selected-subscriptions', async (req, res) => {
         "UPDATE payment_ledger SET checkout_request_id = ? WHERE transaction_reference LIKE CONCAT(?, '-%') AND notes = 'STK_PENDING'",
         [stk.CheckoutRequestID, reference]
       );
-      return res.json({ success: true, status: 'pending', checkout_request_id: stk.CheckoutRequestID, transaction_reference: reference, amount: totalAmount, total_students: totalStudents, parents: eligibleParentPhones.length });
+      return res.json({
+        success: true, status: 'pending', checkout_request_id: stk.CheckoutRequestID,
+        transaction_reference: reference, amount: totalAmount,
+        total_students: totalStudents, parents: details.length
+      });
     }
 
-    // Mark the bulk record and every parent allocation failed together.
     await req.db.execute("UPDATE premium_bulk_payments SET payment_status = 'failed' WHERE payment_id = ?", [paymentId]);
     await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference LIKE CONCAT(?, '-%') AND notes = 'STK_PENDING'", [reference]);
     return res.status(502).json({ error: 'M-Pesa STK push failed', detail: stk });
   } catch (err) {
     if (paymentId) await req.db.execute("UPDATE premium_bulk_payments SET payment_status = 'failed' WHERE payment_id = ? AND payment_status = 'pending'", [paymentId]).catch(() => {});
     if (reference) await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference LIKE CONCAT(?, '-%') AND notes = 'STK_PENDING'", [reference]).catch(() => {});
-    console.error('[BAZAR SELECTED BULK STK]', err.message);
+    console.error('[BAZAR SELECTED SPONSORED SUBSCRIPTIONS]', err.message);
     res.status(500).json({ error: err.message });
   }
 });
