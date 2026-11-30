@@ -85,6 +85,38 @@ router.get('/schools', async (req, res) => {
   res.json({ schools: rows });
 });
 
+router.put('/schools/:id/sales-rep', async (req, res) => {
+  const { sales_rep_id } = req.body;
+  if (!sales_rep_id) return res.status(400).json({ error: 'sales_rep_id required' });
+  try {
+    const [schoolRows] = await req.db.execute(
+      'SELECT school_id FROM schools WHERE school_id = ? LIMIT 1',
+      [req.params.id]
+    );
+    if (schoolRows.length === 0) return res.status(404).json({ error: 'School not found' });
+
+    const [repRows] = await req.db.execute(
+      'SELECT rep_id, full_name FROM sales_reps WHERE rep_id = ? LIMIT 1',
+      [sales_rep_id]
+    );
+    if (repRows.length === 0) return res.status(404).json({ error: 'Sales representative not found' });
+
+    await req.db.execute(
+      'UPDATE schools SET sales_rep_id = ? WHERE school_id = ?',
+      [sales_rep_id, req.params.id]
+    );
+    return res.json({
+      success: true,
+      school_id: req.params.id,
+      sales_rep_id,
+      sales_rep_name: repRows[0].full_name
+    });
+  } catch (err) {
+    console.error('[SCHOOL SALES REP ASSIGNMENT]', err.message);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 // Shared M-Pesa helpers
 
 async function ensureMpesaCallbackKey(db, schoolId) {
@@ -439,7 +471,8 @@ router.post('/schools/setup', async (req, res) => {
   const {
     school_name, region, contact_name, contact_phone, contact_email,
     headteacher_name, headteacher_phone, headteacher_email,
-    academic_year, class_names, streams, premium_payment_model, premium_fee_per_term, fees
+    academic_year, class_names, streams, premium_payment_model, premium_fee_per_term, fees,
+    sales_rep_id, sales_rep
   } = req.body;
 
   if (!school_name) return res.status(400).json({ error: 'school_name required' });
@@ -452,14 +485,31 @@ router.post('/schools/setup', async (req, res) => {
 
     const schoolId = await generateUniqueId(conn, 'SCH', 'schools', 'school_id');
 
-    // Sales rep (reuse the admin's default rep or create a generic one)
-    const [repRows] = await conn.execute("SELECT rep_id FROM sales_reps WHERE email = ? LIMIT 1", [headteacher_email || ADMIN_EMAIL]);
-    let repId = repRows[0]?.rep_id || null;
-    if (!repId) {
-      repId = genId('REP');
-      await conn.execute('INSERT INTO sales_reps (rep_id, full_name, phone, email) VALUES (?, ?, ?, ?)',
-        [repId, headteacher_name, headteacher_phone, headteacher_email || null]);
+    // Sales representative is independent of the headteacher.
+    // Select an existing rep or create a new rep explicitly.
+    if (sales_rep_id && sales_rep && sales_rep.full_name) {
+      throw new Error('Choose an existing sales representative or create a new one, not both.');
     }
+    let repId = null;
+    let repName = null;
+    if (sales_rep_id) {
+      const [repRows] = await conn.execute(
+        'SELECT rep_id, full_name FROM sales_reps WHERE rep_id = ? LIMIT 1',
+        [sales_rep_id]
+      );
+      if (repRows.length === 0) throw new Error('Selected sales representative was not found.');
+      repId = repRows[0].rep_id;
+      repName = repRows[0].full_name;
+    } else if (sales_rep && String(sales_rep.full_name || '').trim()) {
+      repId = genId('REP');
+      repName = String(sales_rep.full_name).trim();
+      const commissionValue = Math.max(0, parseFloat(sales_rep.commission_value) || 0);
+      await conn.execute(
+        'INSERT INTO sales_reps (rep_id, full_name, phone, email, commission_type, commission_value) VALUES (?, ?, ?, ?, ?, ?)',
+        [repId, repName, sales_rep.phone || null, sales_rep.email || null, 'percent', commissionValue]
+      );
+    }
+    if (!repId) throw new Error('A sales representative must be selected or created before the school can be registered.');
 
     await conn.execute(
       `INSERT INTO schools (school_id, school_name, region, contact_name, contact_phone, contact_email,
@@ -512,7 +562,7 @@ router.post('/schools/setup', async (req, res) => {
     }
 
     // Learning areas + KICD strands/sub-strands per level — use shared CBC seed module
-    const { seedLearningAreas, seedStrands, seedTerms, seedRubric, seedExamSessions, seedFees } = require('../lib/cbcSeedData');
+    const { seedLearningAreas, seedStrands, seedTerms, seedRubric, seedExamSessions } = require('../lib/cbcSeedData');
     await seedLearningAreas(conn, schoolId);
     await seedStrands(conn, schoolId);
 
@@ -522,10 +572,11 @@ router.post('/schools/setup', async (req, res) => {
     // Rubric
     await seedRubric(conn, schoolId);
 
-    // Fee structures (optional body overrides; otherwise seed defaults)
+    // Do not seed default fee amounts during ordinary school onboarding.
+    // Explicit fee entries supplied by an administrator are still respected.
     if (Array.isArray(fees) && fees.length > 0) {
       for (const fee of fees) {
-        if (!fee.name || !fee.amount) continue;
+        if (!fee.name || fee.amount === undefined || fee.amount === null || fee.amount === '') continue;
         const feeTerms = fee.term ? [fee.term] : ['Term 1', 'Term 2', 'Term 3'];
         for (const t of feeTerms) {
           await conn.execute(
@@ -534,8 +585,6 @@ router.post('/schools/setup', async (req, res) => {
           );
         }
       }
-    } else {
-      await seedFees(conn, schoolId, year);
     }
 
     // Default exam sessions — CAT 1, CAT 2, End Term per class × term
@@ -550,6 +599,7 @@ router.post('/schools/setup', async (req, res) => {
       headteacher_id: headId,
       headteacher_email: headteacher_email || null,
       sales_rep_id: repId,
+      sales_rep_name: repName,
       classes: classRows,
       note: 'Headteacher can now log in via email/phone OTP and import students.'
     });
@@ -564,8 +614,8 @@ router.post('/schools/setup', async (req, res) => {
 
 // ─── SEED STRUCTURAL DATA FOR AN EXISTING SCHOOL ─────────────────────────────
 // POST /admin/api/schools/:id/seed-structure
-// Seeds CBC learning areas, sub-areas, terms, rubric, fee structures, and exam
-// sessions for a school that already has classes. Safe to re-run — skips anything
+// Seeds CBC learning areas, sub-areas, terms, rubric, and exam sessions for a
+// school that already has classes. Fee defaults are not seeded. Safe to re-run — skips anything
 // that already exists. No students/teachers are created.
 // Body: { year?: number }
 router.post('/schools/:id/seed-structure', async (req, res) => {
@@ -601,7 +651,7 @@ router.post('/schools/:id/seed-structure', async (req, res) => {
   }
 
   const {
-    seedLearningAreas, seedStrands, seedTerms, seedRubric, seedExamSessions, seedFees
+    seedLearningAreas, seedStrands, seedTerms, seedRubric, seedExamSessions
   } = require('../lib/cbcSeedData');
 
   const conn = await req.db.getConnection();
@@ -612,7 +662,7 @@ router.post('/schools/:id/seed-structure', async (req, res) => {
     const strandsResult  = await seedStrands(conn, schoolId);
     const termsResult    = await seedTerms(conn, schoolId, year);
     const rubricResult   = await seedRubric(conn, schoolId);
-    const feesResult     = await seedFees(conn, schoolId, year);
+    // Fee defaults are deliberately not seeded for existing schools.
     const sessionsResult = await seedExamSessions(conn, schoolId, year, null);
 
     await conn.commit();
@@ -627,7 +677,7 @@ router.post('/schools/:id/seed-structure', async (req, res) => {
         strands:         strandsResult,
         terms:           termsResult,
         rubric:          rubricResult,
-        fee_structures:  feesResult,
+        fee_structures:  { fees_added: 0, skipped: true },
         exam_sessions:   sessionsResult,
       }
     });
@@ -1283,6 +1333,7 @@ router.get('/_stats', async (req, res) => {
   );
   res.json({
     schools: await cnt('schools'),
+    sales_reps: await cnt('sales_reps'),
     teachers: await cnt('teachers'),
     students: await cnt('students'),
     parents: await cnt('parent_profiles'),
