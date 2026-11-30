@@ -707,10 +707,12 @@ router.post('/pay-selected-subscriptions', async (req, res) => {
     const pricePerChild = await getPremiumPrice(req.db);
     const placeholders = accountIds.map(() => '?').join(',');
     const [pendingRows] = await req.db.execute(
-      `SELECT DISTINCT parent_account_id FROM payment_ledger
-       WHERE parent_account_id IN (${placeholders}) AND school_id = ?
-         AND term = ? AND academic_year = ? AND notes = 'STK_PENDING'`,
-      [...accountIds, schoolId, term, year]
+      `SELECT DISTINCT COALESCE(pl.parent_account_id, pa.parent_account_id) AS parent_account_id
+       FROM payment_ledger pl
+       LEFT JOIN parent_accounts pa ON pa.canonical_parent_phone = pl.parent_phone
+       WHERE (pl.parent_account_id IN (${placeholders}) OR pa.parent_account_id IN (${placeholders}))
+         AND pl.school_id = ? AND pl.term = ? AND pl.academic_year = ? AND pl.notes = 'STK_PENDING'`,
+      [...accountIds, ...accountIds, schoolId, term, year]
     );
     if (pendingRows.length) {
       return res.status(409).json({
