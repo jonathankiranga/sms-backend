@@ -72,14 +72,13 @@ router.get('/dashboard', async (req, res) => {
     `SELECT COALESCE(SUM(student_due.total_due), 0) AS total_expected
      FROM (
        SELECT s.student_id,
-         SUM(CASE WHEN fee_waiver.waived = 1 THEN 0 ELSE f.amount END) AS total_due
+         SUM(CASE WHEN COALESCE((
+           SELECT MAX(fa.waived) FROM fee_assignments fa
+           WHERE fa.fee_id = f.fee_id
+             AND (fa.student_id = s.student_id OR fa.class_id = s.class_id)
+         ), 0) = 1 THEN 0 ELSE f.amount END) AS total_due
        FROM students s
        JOIN fee_structures f ON f.school_id = s.school_id AND f.term = ? AND f.academic_year = ?
-       LEFT JOIN (
-         SELECT fa.fee_id, fa.class_id, fa.student_id, MAX(fa.waived) AS waived
-         FROM fee_assignments fa GROUP BY fa.fee_id, fa.class_id, fa.student_id
-       ) fee_waiver ON fee_waiver.fee_id = f.fee_id
-         AND (fee_waiver.class_id = s.class_id OR fee_waiver.student_id = s.student_id)
        WHERE s.school_id = ? AND s.enrollment_status = 'Active'
          AND (
            (f.is_optional = FALSE AND (
@@ -119,7 +118,7 @@ router.get('/dashboard', async (req, res) => {
   const [todayTotal] = await req.db.execute(
     `SELECT COALESCE(SUM(amount), 0) AS today_total, COUNT(*) AS today_count
      FROM payment_ledger
-     WHERE school_id = ? AND DATE(logged_at) = CURDATE() AND reversed_at IS NULL`,
+     WHERE school_id = ? AND DATE(logged_at) = CURDATE() AND reversed_at IS NULL AND student_reference NOT LIKE 'SUB-%'`,
     [school_id]
   );
 
@@ -128,7 +127,7 @@ router.get('/dashboard', async (req, res) => {
     `SELECT p.*, s.full_name AS student_name
      FROM payment_ledger p
      LEFT JOIN students s ON p.student_reference = s.student_id
-     WHERE p.school_id = ? AND p.reversed_at IS NULL
+     WHERE p.school_id = ? AND p.reversed_at IS NULL AND p.student_reference NOT LIKE 'SUB-%'
      ORDER BY p.logged_at DESC LIMIT 10`,
     [school_id]
   );
