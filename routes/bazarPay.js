@@ -73,9 +73,11 @@ router.get('/dashboard', async (req, res) => {
      FROM (
        SELECT s.student_id,
          SUM(CASE WHEN COALESCE((
-           SELECT MAX(fa.waived) FROM fee_assignments fa
-           WHERE fa.fee_id = f.fee_id
-             AND (fa.student_id = s.student_id OR fa.class_id = s.class_id)
+           SELECT COALESCE(
+             (SELECT MAX(sfa.waived) FROM fee_assignments sfa WHERE sfa.fee_id = f.fee_id AND sfa.student_id = s.student_id),
+             (SELECT MAX(cfa.waived) FROM fee_assignments cfa WHERE cfa.fee_id = f.fee_id AND cfa.class_id = s.class_id),
+             0
+           )
          ), 0) = 1 THEN 0 ELSE f.amount END) AS total_due
        FROM students s
        JOIN fee_structures f ON f.school_id = s.school_id AND f.term = ? AND f.academic_year = ?
@@ -273,9 +275,11 @@ router.get('/student-balances', async (req, res) => {
   // Fee totals are computed once per learner; assignment rows never multiply the configured amount.
   const feeTotalsSql = `SELECT s.student_id,
        COALESCE(SUM(CASE WHEN COALESCE((
-         SELECT MAX(fa.waived) FROM fee_assignments fa
-         WHERE fa.fee_id = f.fee_id
-           AND (fa.student_id = s.student_id OR fa.class_id = s.class_id)
+         SELECT COALESCE(
+           (SELECT MAX(sfa.waived) FROM fee_assignments sfa WHERE sfa.fee_id = f.fee_id AND sfa.student_id = s.student_id),
+           (SELECT MAX(cfa.waived) FROM fee_assignments cfa WHERE cfa.fee_id = f.fee_id AND cfa.class_id = s.class_id),
+           0
+         )
        ), 0) = 1 THEN 0 ELSE f.amount END), 0) AS total_due
      FROM students s
      JOIN fee_structures f ON f.school_id = s.school_id AND f.term = ? AND f.academic_year = ?
@@ -350,9 +354,11 @@ router.get('/statement/:student_id', async (req, res) => {
     `SELECT f.fee_id, f.fee_name, f.amount, f.is_optional,
             f.amount AS effective_amount,
             COALESCE((
-              SELECT MAX(fa.waived) FROM fee_assignments fa
-              WHERE fa.fee_id = f.fee_id
-                AND (fa.student_id = ? OR fa.class_id = ?)
+              SELECT MAX(sfa.waived) FROM fee_assignments sfa
+              WHERE sfa.fee_id = f.fee_id AND sfa.student_id = ?
+            ), (
+              SELECT MAX(cfa.waived) FROM fee_assignments cfa
+              WHERE cfa.fee_id = f.fee_id AND cfa.class_id = ?
             ), 0) AS waived,
             EXISTS (
               SELECT 1 FROM fee_assignments fa
@@ -418,9 +424,11 @@ router.get('/report', async (req, res) => {
      LEFT JOIN (
        SELECT st.student_id,
          SUM(CASE WHEN COALESCE((
-           SELECT MAX(fa.waived) FROM fee_assignments fa
-           WHERE fa.fee_id = f.fee_id
-             AND (fa.student_id = st.student_id OR fa.class_id = st.class_id)
+           SELECT COALESCE(
+             (SELECT MAX(sfa.waived) FROM fee_assignments sfa WHERE sfa.fee_id = f.fee_id AND sfa.student_id = st.student_id),
+             (SELECT MAX(cfa.waived) FROM fee_assignments cfa WHERE cfa.fee_id = f.fee_id AND cfa.class_id = st.class_id),
+             0
+           )
          ), 0) = 1 THEN 0 ELSE f.amount END) AS total_due
        FROM students st
        JOIN fee_structures f ON f.school_id = st.school_id AND f.term = ? AND f.academic_year = ?
