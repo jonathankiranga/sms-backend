@@ -214,6 +214,21 @@ router.get('/statement/:student_id/:term/:year', requireFeeStatementAccess, asyn
     [student_id, student_id, student_id, term, year]
   );
 
+  const [paidRows] = await req.db.execute(
+    `SELECT COALESCE(SUM(amount), 0) AS total_paid
+     FROM payment_ledger
+     WHERE student_reference = ? AND school_id = (SELECT school_id FROM students WHERE student_id = ?)
+       AND term = ? AND academic_year = ? AND reversed_at IS NULL`,
+    [student_id, student_id, term, year]
+  );
+  const total_paid = Number(paidRows[0]?.total_paid || 0);
+  const items = fees.map(f => ({
+    ...f,
+    effective_amount: f.waived ? 0 : Number(f.amount)
+  }));
+  const total_due = items.reduce((sum, item) => sum + Number(item.effective_amount || 0), 0);
+  const balance = Math.max(0, total_due - total_paid);
+
   // Fetch school contact to include on fee statement
   const [studentInfo] = await req.db.execute('SELECT school_id FROM students WHERE student_id = ?', [student_id]);
   const schoolId = studentInfo[0]?.school_id || null;
@@ -223,7 +238,7 @@ router.get('/statement/:student_id/:term/:year', requireFeeStatementAccess, asyn
     schoolContact = srows[0] || null;
   }
 
-  res.json({ items, total_due, total_paid, balance: total_due - total_paid, school_contact: schoolContact });
+  res.json({ items, total_due, total_paid, balance, unpaid_percentage: total_due > 0 ? Math.round((balance / total_due) * 10000) / 100 : 0, school_contact: schoolContact });
 });
 
 // GET /api/fees/classes?school_id=X — for dropdown
