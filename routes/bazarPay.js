@@ -559,42 +559,60 @@ router.get('/parent-subscriptions', async (req, res) => {
   res.json({ parents: result, summary, available_students: availableStudents });
 });
 
-// POST /api/bazar-pay/parent-subscriptions/create-parent — register a parent with no phone.
+// POST /api/bazar-pay/parent-subscriptions/create-parent — register a parent without a phone.
 router.post('/parent-subscriptions/create-parent', async (req, res) => {
-  const { parent_name, student_ids } = req.body;
-  const name = String(parent_name || '').trim();
-  const ids = Array.isArray(student_ids) ? [...new Set(student_ids.map(id => String(id).trim()).filter(Boolean))] : [];
-  if (!name || !ids.length) return res.status(400).json({ error: 'Parent name and at least one learner are required' });
+  const name = String(req.body.parent_name || '').trim();
+  const nationalId = String(req.body.parent_national_id || '').replace(/[\s-]/g, '');
+  const secret = process.env.PARENT_NATIONAL_ID_SECRET;
+  const ids = Array.isArray(req.body.student_ids) ? [...new Set(req.body.student_ids.map(id => String(id).trim()).filter(Boolean))] : [];
+  if (!name || !/^\d{5,20}$/.test(nationalId) || !ids.length) {
+    return res.status(400).json({ error: 'Parent name, valid National ID number, and at least one learner are required' });
+  }
+  if (!secret) return res.status(503).json({ error: 'Parent identity matching is not configured on the server' });
   if (name.length > 100) return res.status(400).json({ error: 'Parent name must be 100 characters or fewer' });
 
   const placeholders = ids.map(() => '?').join(',');
   const [students] = await req.db.execute(
-    `SELECT student_id FROM students
-     WHERE school_id = ? AND enrollment_status = 'Active' AND student_id IN (${placeholders})`,
+    "SELECT student_id FROM students WHERE school_id = ? AND enrollment_status = 'Active' AND student_id IN (" + placeholders + ")",
     [req.bursar.school_id, ...ids]
   );
   if (students.length !== ids.length) return res.status(400).json({ error: 'One or more selected learners are not active learners at your school' });
 
+  const nationalIdHash = crypto.createHmac('sha256', secret).update(nationalId, 'utf8').digest('hex');
   const connection = await req.db.getConnection();
   try {
     await connection.beginTransaction();
-    const identityKey = 'bazar-no-phone:' + req.bursar.school_id + ':' + crypto.randomBytes(16).toString('hex');
-    const [account] = await connection.execute(
-      'INSERT INTO parent_accounts (identity_key, canonical_parent_phone, full_name) VALUES (?, NULL, ?)',
-      [identityKey, name]
+    let [accounts] = await connection.execute(
+      'SELECT parent_account_id, full_name FROM parent_accounts WHERE national_id_hash = ? LIMIT 1 FOR UPDATE',
+      [nationalIdHash]
     );
+    let parentAccountId;
+    if (accounts.length) {
+      parentAccountId = accounts[0].parent_account_id;
+      await connection.execute(
+        "UPDATE parent_accounts SET full_name = COALESCE(NULLIF(full_name, ''), ?) WHERE parent_account_id = ?",
+        [name, parentAccountId]
+      );
+    } else {
+      const identityKey = 'national-id:' + nationalIdHash;
+      const [account] = await connection.execute(
+        'INSERT INTO parent_accounts (identity_key, canonical_parent_phone, full_name, national_id_hash) VALUES (?, NULL, ?, ?)',
+        [identityKey, name, nationalIdHash]
+      );
+      parentAccountId = account.insertId;
+    }
+
     for (const studentId of ids) {
       await connection.execute(
-        `INSERT INTO parent_student_relationships
-         (parent_account_id, student_id, school_id, relationship_type, status)
-         VALUES (?, ?, ?, 'Parent/Guardian', 'active')`,
-        [account.insertId, studentId, req.bursar.school_id]
+        "INSERT INTO parent_student_relationships (parent_account_id, student_id, school_id, relationship_type, status) VALUES (?, ?, ?, 'Parent/Guardian', 'active') ON DUPLICATE KEY UPDATE status = 'active'",
+        [parentAccountId, studentId, req.bursar.school_id]
       );
     }
     await connection.commit();
-    res.status(201).json({ success: true, parent_account_id: account.insertId, parent_name: name });
+    res.status(201).json({ success: true, parent_account_id: parentAccountId, parent_name: name });
   } catch (err) {
     await connection.rollback();
+    if (err && err.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: 'This parent identity is already registered. Refresh and try again.' });
     throw err;
   } finally {
     connection.release();
