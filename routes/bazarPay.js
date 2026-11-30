@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const { getPremiumPrice } = require('../lib/premium-pricing');
 const { ensureSchoolCallbackKey } = require('./payments');
 const { readSession, resolveStaff } = require('../lib/staffAuth');
@@ -66,20 +67,42 @@ router.get('/dashboard', async (req, res) => {
   const termName = term || `Term ${Math.ceil((new Date().getMonth() + 1) / 4)}`;
   const yearName = year || new Date().getFullYear();
 
-  // Total fee structure amount for this term/year
+  // Sum configured fees per active learner. Optional packages count only when assigned.
   const [feeTotal] = await req.db.execute(
-    `SELECT COALESCE(SUM(COALESCE(fa.adjusted_amount, f.amount)), 0) AS total_expected
-     FROM (SELECT f.fee_id, f.amount, f.is_optional FROM fee_structures f WHERE f.school_id = ? AND f.term = ? AND f.academic_year = ?) f
-     JOIN fee_assignments fa ON f.fee_id = fa.fee_id
-     WHERE fa.waived = FALSE`,
-    [school_id, termName, yearName]
+    `SELECT COALESCE(SUM(student_due.total_due), 0) AS total_expected
+     FROM (
+       SELECT s.student_id,
+         SUM(CASE WHEN COALESCE((
+           SELECT COALESCE(
+             (SELECT MAX(sfa.waived) FROM fee_assignments sfa WHERE sfa.fee_id = f.fee_id AND sfa.student_id = s.student_id),
+             (SELECT MAX(cfa.waived) FROM fee_assignments cfa WHERE cfa.fee_id = f.fee_id AND cfa.class_id = s.class_id),
+             0
+           )
+         ), 0) = 1 THEN 0 ELSE f.amount END) AS total_due
+       FROM students s
+       JOIN fee_structures f ON f.school_id = s.school_id AND f.term = ? AND f.academic_year = ?
+       WHERE s.school_id = ? AND s.enrollment_status = 'Active'
+         AND (
+           (f.is_optional = FALSE AND (
+             NOT EXISTS (SELECT 1 FROM fee_assignments anyfa WHERE anyfa.fee_id = f.fee_id)
+             OR EXISTS (SELECT 1 FROM fee_assignments cfa WHERE cfa.fee_id = f.fee_id AND cfa.class_id = s.class_id)
+           ))
+           OR (f.is_optional = TRUE AND EXISTS (
+             SELECT 1 FROM fee_assignments ofa
+             WHERE ofa.fee_id = f.fee_id
+               AND (ofa.class_id = s.class_id OR ofa.student_id = s.student_id)
+           ))
+         )
+       GROUP BY s.student_id
+     ) student_due`,
+    [termName, yearName, school_id]
   );
 
   // Total paid (non-reversed)
   const [paidTotal] = await req.db.execute(
     `SELECT COALESCE(SUM(amount), 0) AS total_paid
      FROM payment_ledger
-     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL`,
+     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL AND student_reference NOT LIKE 'SUB-%'`,
     [school_id, termName, yearName]
   );
 
@@ -87,7 +110,7 @@ router.get('/dashboard', async (req, res) => {
   const [methodBreakdown] = await req.db.execute(
     `SELECT payment_method, COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count
      FROM payment_ledger
-     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL
+     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL AND student_reference NOT LIKE 'SUB-%'
      GROUP BY payment_method
      ORDER BY total DESC`,
     [school_id, termName, yearName]
@@ -97,7 +120,7 @@ router.get('/dashboard', async (req, res) => {
   const [todayTotal] = await req.db.execute(
     `SELECT COALESCE(SUM(amount), 0) AS today_total, COUNT(*) AS today_count
      FROM payment_ledger
-     WHERE school_id = ? AND DATE(logged_at) = CURDATE() AND reversed_at IS NULL`,
+     WHERE school_id = ? AND DATE(logged_at) = CURDATE() AND reversed_at IS NULL AND student_reference NOT LIKE 'SUB-%'`,
     [school_id]
   );
 
@@ -106,7 +129,7 @@ router.get('/dashboard', async (req, res) => {
     `SELECT p.*, s.full_name AS student_name
      FROM payment_ledger p
      LEFT JOIN students s ON p.student_reference = s.student_id
-     WHERE p.school_id = ? AND p.reversed_at IS NULL
+     WHERE p.school_id = ? AND p.reversed_at IS NULL AND p.student_reference NOT LIKE 'SUB-%'
      ORDER BY p.logged_at DESC LIMIT 10`,
     [school_id]
   );
@@ -249,29 +272,43 @@ router.get('/student-balances', async (req, res) => {
   studentSql += ' ORDER BY s.enrollment_status, c.class_name, s.full_name';
   const [students] = await req.db.execute(studentSql, studentParams);
 
-  // Get total fee amounts per student
+  // Fee totals are computed once per learner; assignment rows never multiply the configured amount.
   const feeTotalsSql = `SELECT s.student_id,
-       COALESCE(SUM(CASE WHEN fa.waived = FALSE THEN COALESCE(fa.adjusted_amount, f.amount) ELSE 0 END), 0) AS total_due
+       COALESCE(SUM(CASE WHEN COALESCE((
+         SELECT COALESCE(
+           (SELECT MAX(sfa.waived) FROM fee_assignments sfa WHERE sfa.fee_id = f.fee_id AND sfa.student_id = s.student_id),
+           (SELECT MAX(cfa.waived) FROM fee_assignments cfa WHERE cfa.fee_id = f.fee_id AND cfa.class_id = s.class_id),
+           0
+         )
+       ), 0) = 1 THEN 0 ELSE f.amount END), 0) AS total_due
      FROM students s
      JOIN fee_structures f ON f.school_id = s.school_id AND f.term = ? AND f.academic_year = ?
-     LEFT JOIN fee_assignments fa ON fa.fee_id = f.fee_id
-       AND (fa.student_id = s.student_id OR fa.class_id = s.class_id)
      WHERE s.school_id = ?
        ${statusFilter !== 'all' ? 'AND s.enrollment_status = ?' : ''}
-       AND (f.is_optional = FALSE OR fa.assignment_id IS NOT NULL)
+       AND (
+         (f.is_optional = FALSE AND (
+           NOT EXISTS (SELECT 1 FROM fee_assignments anyfa WHERE anyfa.fee_id = f.fee_id)
+           OR EXISTS (SELECT 1 FROM fee_assignments cfa WHERE cfa.fee_id = f.fee_id AND cfa.class_id = s.class_id)
+         ))
+         OR (f.is_optional = TRUE AND EXISTS (
+           SELECT 1 FROM fee_assignments ofa
+           WHERE ofa.fee_id = f.fee_id
+             AND (ofa.class_id = s.class_id OR ofa.student_id = s.student_id)
+         ))
+       )
      GROUP BY s.student_id`;
   const feeTotalsParams = statusFilter !== 'all'
     ? [term, year, school_id, statusFilter]
     : [term, year, school_id];
   const [feeTotals] = await req.db.execute(feeTotalsSql, feeTotalsParams);
   const dueMap = {};
-  feeTotals.forEach(f => { dueMap[f.student_id] = parseFloat(f.total_due); });
+  feeTotals.forEach(f => { dueMap[f.student_id] = Number(f.total_due || 0); });
 
   // Get total paid per student
   const [paidTotals] = await req.db.execute(
     `SELECT student_reference, COALESCE(SUM(amount), 0) AS total_paid
      FROM payment_ledger
-     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL
+     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL AND student_reference NOT LIKE 'SUB-%'
      GROUP BY student_reference`,
     [school_id, term, year]
   );
@@ -291,6 +328,7 @@ router.get('/student-balances', async (req, res) => {
       total_due: due,
       total_paid: paid,
       balance: Math.max(0, due - paid),
+      unpaid_percentage: due > 0 ? Math.round((Math.max(0, due - paid) / due) * 10000) / 100 : 0,
       overpaid: Math.max(0, paid - due),
       payment_status: paid >= due ? 'Paid' : paid > 0 ? 'Partial' : 'Unpaid'
     };
@@ -311,28 +349,50 @@ router.get('/statement/:student_id', async (req, res) => {
   );
   if (student.length === 0) return res.status(404).json({ error: 'Student not found' });
 
-  // Fee items breakdown
+  // Configured class fees plus optional packages assigned to the class or learner.
   const [feeItems] = await req.db.execute(
     `SELECT f.fee_id, f.fee_name, f.amount, f.is_optional,
-            COALESCE(fa.adjusted_amount, f.amount) AS effective_amount,
-            fa.waived, fa.assignment_id
+            f.amount AS effective_amount,
+            COALESCE((
+              SELECT MAX(sfa.waived) FROM fee_assignments sfa
+              WHERE sfa.fee_id = f.fee_id AND sfa.student_id = ?
+            ), (
+              SELECT MAX(cfa.waived) FROM fee_assignments cfa
+              WHERE cfa.fee_id = f.fee_id AND cfa.class_id = ?
+            ), 0) AS waived,
+            EXISTS (
+              SELECT 1 FROM fee_assignments fa
+              WHERE fa.fee_id = f.fee_id
+                AND (fa.student_id = ? OR fa.class_id = ?)
+            ) AS assignment_id
      FROM fee_structures f
-     LEFT JOIN fee_assignments fa ON f.fee_id = fa.fee_id AND (fa.student_id = ? OR fa.class_id = (SELECT class_id FROM students WHERE student_id = ?))
      WHERE f.school_id = ? AND f.term = ? AND f.academic_year = ?
+       AND (
+         (f.is_optional = FALSE AND (
+           NOT EXISTS (SELECT 1 FROM fee_assignments anyfa WHERE anyfa.fee_id = f.fee_id)
+           OR EXISTS (SELECT 1 FROM fee_assignments cfa WHERE cfa.fee_id = f.fee_id AND cfa.class_id = ?)
+         ))
+         OR (f.is_optional = TRUE AND EXISTS (
+           SELECT 1 FROM fee_assignments ofa
+           WHERE ofa.fee_id = f.fee_id
+             AND (ofa.class_id = ? OR ofa.student_id = ?)
+         ))
+       )
      ORDER BY f.fee_name`,
-    [student_id, student_id, student[0].school_id, term, year]
+    [student_id, student[0].class_id, student_id, student[0].class_id,
+      student[0].school_id, term, year, student[0].class_id, student[0].class_id, student_id]
   );
 
   // Transactions
   const [transactions] = await req.db.execute(
     `SELECT * FROM payment_ledger
-     WHERE student_reference = ? AND school_id = ? AND term = ? AND academic_year = ?
+     WHERE student_reference = ? AND school_id = ? AND term = ? AND academic_year = ? AND student_reference NOT LIKE 'SUB-%'
      ORDER BY logged_at DESC`,
     [student_id, req.bursar.school_id, term, year]
   );
 
-  const totalDue = feeItems.filter(f => !f.waived).reduce((sum, f) => sum + parseFloat(f.effective_amount), 0);
-  const totalPaid = transactions.filter(t => !t.reversed_at).reduce((sum, t) => sum + parseFloat(t.amount), 0);
+  const totalDue = feeItems.filter(f => !f.waived).reduce((sum, f) => sum + Number(f.effective_amount || 0), 0);
+  const totalPaid = transactions.filter(t => !t.reversed_at && !String(t.student_reference || '').startsWith('SUB-')).reduce((sum, t) => sum + Number(t.amount || 0), 0);
 
   res.json({
     student: student[0],
@@ -342,7 +402,8 @@ router.get('/statement/:student_id', async (req, res) => {
     summary: {
       total_due: totalDue,
       total_paid: totalPaid,
-      balance: totalDue - totalPaid,
+      balance: Math.max(0, totalDue - totalPaid),
+      unpaid_percentage: totalDue > 0 ? Math.round((Math.max(0, totalDue - totalPaid) / totalDue) * 10000) / 100 : 0,
       payment_status: totalPaid >= totalDue ? 'Paid' : totalPaid > 0 ? 'Partial' : 'Unpaid'
     }
   });
@@ -353,27 +414,56 @@ router.get('/report', async (req, res) => {
   const { school_id, term, year } = req.query;
   if (!school_id || !term || !year) return res.status(400).json({ error: 'school_id, term, year required' });
 
-  // Class-wise collection
+  // Aggregate fees and payments independently to prevent join multiplication.
   const [classReport] = await req.db.execute(
     `SELECT c.class_id, c.class_name, COUNT(DISTINCT s.student_id) AS student_count,
-            COALESCE(SUM(CASE WHEN fa.waived = FALSE THEN COALESCE(fa.adjusted_amount, f.amount) ELSE 0 END), 0) AS total_due,
-            COALESCE(SUM(p.amount), 0) AS total_paid
+            COALESCE(SUM(ft.total_due), 0) AS total_due,
+            COALESCE(SUM(pt.total_paid), 0) AS total_paid
      FROM classes c
      JOIN students s ON c.class_id = s.class_id AND s.enrollment_status = 'Active'
-     LEFT JOIN fee_assignments fa ON fa.class_id = c.class_id OR fa.student_id = s.student_id
-     LEFT JOIN fee_structures f ON fa.fee_id = f.fee_id AND f.term = ? AND f.academic_year = ?
-     LEFT JOIN payment_ledger p ON p.student_reference = s.student_id AND p.term = ? AND p.academic_year = ? AND p.school_id = ? AND p.reversed_at IS NULL
+     LEFT JOIN (
+       SELECT st.student_id,
+         SUM(CASE WHEN COALESCE((
+           SELECT COALESCE(
+             (SELECT MAX(sfa.waived) FROM fee_assignments sfa WHERE sfa.fee_id = f.fee_id AND sfa.student_id = st.student_id),
+             (SELECT MAX(cfa.waived) FROM fee_assignments cfa WHERE cfa.fee_id = f.fee_id AND cfa.class_id = st.class_id),
+             0
+           )
+         ), 0) = 1 THEN 0 ELSE f.amount END) AS total_due
+       FROM students st
+       JOIN fee_structures f ON f.school_id = st.school_id AND f.term = ? AND f.academic_year = ?
+       WHERE st.school_id = ?
+         AND (
+           (f.is_optional = FALSE AND (
+             NOT EXISTS (SELECT 1 FROM fee_assignments anyfa WHERE anyfa.fee_id = f.fee_id)
+             OR EXISTS (SELECT 1 FROM fee_assignments cfa WHERE cfa.fee_id = f.fee_id AND cfa.class_id = st.class_id)
+           ))
+           OR (f.is_optional = TRUE AND EXISTS (
+             SELECT 1 FROM fee_assignments ofa
+             WHERE ofa.fee_id = f.fee_id
+               AND (ofa.class_id = st.class_id OR ofa.student_id = st.student_id)
+           ))
+         )
+       GROUP BY st.student_id
+     ) ft ON ft.student_id = s.student_id
+     LEFT JOIN (
+       SELECT student_reference, SUM(amount) AS total_paid
+       FROM payment_ledger
+       WHERE school_id = ? AND term = ? AND academic_year = ?
+         AND reversed_at IS NULL AND student_reference NOT LIKE 'SUB-%'
+       GROUP BY student_reference
+     ) pt ON pt.student_reference = s.student_id
      WHERE c.school_id = ?
      GROUP BY c.class_id, c.class_name
      ORDER BY c.class_name`,
-    [term, year, term, year, school_id, school_id]
+    [term, year, school_id, school_id, term, year, school_id]
   );
 
   // Daily collections
   const [dailyCollections] = await req.db.execute(
     `SELECT DATE(logged_at) AS date, payment_method, COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count
      FROM payment_ledger
-     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL
+     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL AND student_reference NOT LIKE 'SUB-%'
      GROUP BY DATE(logged_at), payment_method
      ORDER BY date DESC LIMIT 30`,
     [school_id, term, year]
@@ -385,79 +475,130 @@ router.get('/report', async (req, res) => {
 // GET /api/bazar-pay/parent-subscriptions — list all parents with subscription status
 // Allows bazar to see who has paid and who hasn't, and pay on behalf of those who haven't
 router.get('/parent-subscriptions', async (req, res) => {
-  const { school_id, term, year } = req.query;
-  if (!school_id || !term || !year) return res.status(400).json({ error: 'school_id, term, year required' });
+  const school_id = req.bursar.school_id;
+  const { term, year } = req.query;
+  if (!term || !year) return res.status(400).json({ error: 'term and year required' });
 
-  // Get all unique parents linked to active students at this school
   const [parents] = await req.db.execute(
     `SELECT
-      spm.parent_phone,
-      pp.full_name AS parent_name,
-      pp.is_premium,
-      pp.premium_expires_at,
-      GROUP_CONCAT(s.full_name ORDER BY s.full_name SEPARATOR ', ') AS children_names,
-      GROUP_CONCAT(s.student_id ORDER BY s.full_name SEPARATOR ',') AS child_ids,
-      COUNT(s.student_id) AS child_count
-    FROM student_parent_map spm
-    JOIN students s ON spm.student_id = s.student_id AND s.school_id = ? AND s.enrollment_status = 'Active'
-    LEFT JOIN parent_profiles pp ON spm.parent_phone = pp.parent_phone
-    GROUP BY spm.parent_phone, pp.full_name, pp.is_premium, pp.premium_expires_at
-    ORDER BY pp.full_name, spm.parent_phone`,
+       pa.parent_account_id,
+       pa.canonical_parent_phone AS parent_phone,
+       COALESCE(NULLIF(pa.full_name, ''), MAX(pp.full_name), 'Unknown') AS parent_name,
+       GROUP_CONCAT(DISTINCT s.full_name ORDER BY s.full_name SEPARATOR ', ') AS children_names,
+       GROUP_CONCAT(DISTINCT s.student_id ORDER BY s.full_name SEPARATOR ',') AS child_ids,
+       COUNT(DISTINCT s.student_id) AS child_count
+     FROM parent_student_relationships r
+     JOIN parent_accounts pa ON pa.parent_account_id = r.parent_account_id
+     JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
+     LEFT JOIN parent_profiles pp ON pp.parent_account_id = pa.parent_account_id
+     WHERE r.school_id = ? AND r.status = 'active' AND s.enrollment_status = 'Active'
+     GROUP BY pa.parent_account_id, pa.canonical_parent_phone, pa.full_name
+     ORDER BY parent_name, pa.parent_account_id`,
     [school_id]
   );
 
-  // Parents whose children have any non-reversed school-fee payment this term/year
   const [feePaid] = await req.db.execute(
-    `SELECT DISTINCT spm.parent_phone
-     FROM student_parent_map spm
-     JOIN payment_ledger pl ON pl.student_reference = spm.student_id
-     WHERE pl.school_id = ? AND pl.term = ? AND pl.academic_year = ? AND pl.reversed_at IS NULL`,
-    [school_id, term, year]
+    `SELECT DISTINCT r.parent_account_id
+     FROM parent_student_relationships r
+     JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
+     JOIN payment_ledger pl ON pl.student_reference = s.student_id
+     WHERE r.school_id = ? AND r.status = 'active'
+       AND pl.school_id = ? AND pl.term = ? AND pl.academic_year = ?
+       AND pl.reversed_at IS NULL AND pl.student_reference NOT LIKE 'SUB-%'`,
+    [school_id, school_id, term, year]
   );
-  const feePaidPhones = new Set(feePaid.map(r => r.parent_phone));
+  const feePaidAccounts = new Set(feePaid.map(row => String(row.parent_account_id)));
 
   const [activeSubs] = await req.db.execute(
-    `SELECT parent_phone
+    `SELECT parent_account_id, parent_phone
      FROM premium_subscriptions
      WHERE school_id = ? AND term = ? AND year = ? AND payment_status = 'paid'
        AND (expires_at IS NULL OR expires_at > NOW())`,
     [school_id, term, year]
   );
-  const activeParentPhones = new Set(activeSubs.map(s => s.parent_phone));
-
-  // Get app_settings for price
+  const activeAccountIds = new Set(activeSubs.filter(row => row.parent_account_id).map(row => String(row.parent_account_id)));
+  const activePhones = new Set(activeSubs.filter(row => row.parent_phone).map(row => String(row.parent_phone)));
   const pricePerChild = await getPremiumPrice(req.db);
 
-  const result = parents.map(p => {
-    const activeFromSubscriptions = activeParentPhones.has(p.parent_phone);
-    // is_premium is a legacy profile-wide flag. It must never unlock
-    // subscriptions in a different school; only the school-scoped ledger counts.
-    const isActive = activeFromSubscriptions;
-    const feesPaid = feePaidPhones.has(p.parent_phone);
+  const result = parents.map(parent => {
+    const isActive = activeAccountIds.has(String(parent.parent_account_id)) ||
+      (parent.parent_phone && activePhones.has(String(parent.parent_phone)));
+    const feesPaid = feePaidAccounts.has(String(parent.parent_account_id));
     return {
-      parent_phone: p.parent_phone,
-      parent_name: p.parent_name || 'Unknown',
-      child_count: p.child_count,
-      children_names: p.children_names,
-      child_ids: p.child_ids || '',
+      parent_account_id: parent.parent_account_id,
+      parent_phone: parent.parent_phone || null,
+      has_phone: !!parent.parent_phone,
+      parent_name: parent.parent_name || 'Unknown',
+      child_count: Number(parent.child_count || 0),
+      children_names: parent.children_names || '',
+      child_ids: parent.child_ids || '',
       is_active: isActive,
       fees_paid: feesPaid,
       cashback_candidate: feesPaid && !isActive,
-      premium_expires_at: p.premium_expires_at,
-      amount_due: isActive ? 0 : pricePerChild * p.child_count,
+      amount_due: isActive ? 0 : pricePerChild * Number(parent.child_count || 0),
       price_per_child: pricePerChild
     };
   });
   result.sort((a, b) => (b.cashback_candidate ? 1 : 0) - (a.cashback_candidate ? 1 : 0) || a.parent_name.localeCompare(b.parent_name));
+
+  const [availableStudents] = await req.db.execute(
+    `SELECT s.student_id, s.full_name, c.class_name
+     FROM students s LEFT JOIN classes c ON c.class_id = s.class_id
+     WHERE s.school_id = ? AND s.enrollment_status = 'Active'
+     ORDER BY c.class_name, s.full_name`,
+    [school_id]
+  );
+
   const summary = {
     total_parents: result.length,
-    active: result.filter(p => p.is_active).length,
-    unpaid: result.filter(p => !p.is_active).length,
-    cashback_candidates: result.filter(p => p.cashback_candidate).length,
-    total_outstanding: result.filter(p => !p.is_active).reduce((sum, p) => sum + p.amount_due, 0)
+    active: result.filter(parent => parent.is_active).length,
+    unpaid: result.filter(parent => !parent.is_active).length,
+    cashback_candidates: result.filter(parent => parent.cashback_candidate).length,
+    total_outstanding: result.filter(parent => !parent.is_active).reduce((sum, parent) => sum + parent.amount_due, 0)
   };
+  res.json({ parents: result, summary, available_students: availableStudents });
+});
 
-  res.json({ parents: result, summary });
+// POST /api/bazar-pay/parent-subscriptions/create-parent — register a parent with no phone.
+router.post('/parent-subscriptions/create-parent', async (req, res) => {
+  const { parent_name, student_ids } = req.body;
+  const name = String(parent_name || '').trim();
+  const ids = Array.isArray(student_ids) ? [...new Set(student_ids.map(id => String(id).trim()).filter(Boolean))] : [];
+  if (!name || !ids.length) return res.status(400).json({ error: 'Parent name and at least one learner are required' });
+  if (name.length > 100) return res.status(400).json({ error: 'Parent name must be 100 characters or fewer' });
+
+  const placeholders = ids.map(() => '?').join(',');
+  const [students] = await req.db.execute(
+    `SELECT student_id FROM students
+     WHERE school_id = ? AND enrollment_status = 'Active' AND student_id IN (${placeholders})`,
+    [req.bursar.school_id, ...ids]
+  );
+  if (students.length !== ids.length) return res.status(400).json({ error: 'One or more selected learners are not active learners at your school' });
+
+  const connection = await req.db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const identityKey = 'bazar-no-phone:' + req.bursar.school_id + ':' + crypto.randomBytes(16).toString('hex');
+    const [account] = await connection.execute(
+      'INSERT INTO parent_accounts (identity_key, canonical_parent_phone, full_name) VALUES (?, NULL, ?)',
+      [identityKey, name]
+    );
+    for (const studentId of ids) {
+      await connection.execute(
+        `INSERT INTO parent_student_relationships
+         (parent_account_id, student_id, school_id, relationship_type, status)
+         VALUES (?, ?, ?, 'Parent/Guardian', 'active')`,
+        [account.insertId, studentId, req.bursar.school_id]
+      );
+    }
+    await connection.commit();
+    res.status(201).json({ success: true, parent_account_id: account.insertId, parent_name: name });
+  } catch (err) {
+    await connection.rollback();
+    throw err;
+  } finally {
+    connection.release();
+  }
 });
 
 // POST /api/bazar-pay/pay-bulk-subscriptions — bazar/vendor pays for all unpaid parents via a single STK push
@@ -549,101 +690,118 @@ router.post('/pay-bulk-subscriptions', async (req, res) => {
 
 // POST /api/bazar-pay/pay-selected-subscriptions — bazar/vendor pays for selected parents via a single STK push
 router.post('/pay-selected-subscriptions', async (req, res) => {
-  const { school_id, term, year, parent_phones, school_phone, recorded_by } = req.body;
+  const { term, year, parent_account_ids, school_phone, recorded_by } = req.body;
   let paymentId = null;
   let reference = null;
-  if (!school_id || !term || !year || !Array.isArray(parent_phones) || parent_phones.length === 0 || !school_phone) {
-    return res.status(400).json({ error: 'school_id, term, year, parent_phones (non-empty array), school_phone required' });
+  const accountIds = Array.isArray(parent_account_ids)
+    ? [...new Set(parent_account_ids.map(value => Number(value)).filter(value => Number.isInteger(value) && value > 0))]
+    : [];
+  const phone = String(school_phone || '').trim();
+  if (!term || !year || !accountIds.length || !phone) {
+    return res.status(400).json({ error: 'term, year, parent_account_ids and school_phone are required' });
   }
+  if (accountIds.length > 200) return res.status(400).json({ error: 'Select no more than 200 parents per payment' });
 
   try {
+    const schoolId = req.bursar.school_id;
     const pricePerChild = await getPremiumPrice(req.db);
-
-    const [activeSubs] = await req.db.execute(
-      `SELECT parent_phone
-       FROM premium_subscriptions
-       WHERE school_id = ? AND term = ? AND year = ? AND payment_status = 'paid'
-         AND (expires_at IS NULL OR expires_at > NOW())`,
-      [school_id, term, year]
-    );
-    const activeParentPhones = new Set(activeSubs.map(s => s.parent_phone));
-
-    // Dedupe: reject if any of the selected parent phones already have a pending STK entry for this school/term/year
-    const placeholders = parent_phones.map(() => '?').join(',');
-    const pendingParams = [...parent_phones, school_id, term, year];
+    const placeholders = accountIds.map(() => '?').join(',');
     const [pendingRows] = await req.db.execute(
-      `SELECT DISTINCT parent_phone FROM payment_ledger WHERE parent_phone IN (${placeholders}) AND school_id = ? AND term = ? AND academic_year = ? AND notes = 'STK_PENDING'`,
-      pendingParams
+      `SELECT DISTINCT COALESCE(pl.parent_account_id, pa.parent_account_id) AS parent_account_id
+       FROM payment_ledger pl
+       LEFT JOIN parent_accounts pa ON pa.canonical_parent_phone = pl.parent_phone
+       WHERE (pl.parent_account_id IN (${placeholders}) OR pa.parent_account_id IN (${placeholders}))
+         AND pl.school_id = ? AND pl.term = ? AND pl.academic_year = ? AND pl.notes = 'STK_PENDING'`,
+      [...accountIds, ...accountIds, schoolId, term, year]
     );
-    if (pendingRows.length > 0) {
-      const pendingPhones = pendingRows.map(r => r.parent_phone);
-      return res.status(409).json({ error: 'Some selected parents already have a pending STK submission', pending_phones: pendingPhones });
+    if (pendingRows.length) {
+      return res.status(409).json({
+        error: 'Some selected parents already have a pending subscription payment',
+        parent_account_ids: pendingRows.map(row => row.parent_account_id)
+      });
     }
 
-    const eligibleParentPhones = parent_phones.filter(phone => !activeParentPhones.has(phone));
-    if (eligibleParentPhones.length === 0) {
-      return res.json({ success: true, message: 'All selected parents are already paid for this term/year', activated: 0 });
-    }
+    const [activeRows] = await req.db.execute(
+      `SELECT parent_account_id, parent_phone FROM premium_subscriptions
+       WHERE school_id = ? AND term = ? AND year = ? AND payment_status = 'paid'
+         AND (expires_at IS NULL OR expires_at > NOW())
+         AND (parent_account_id IN (${placeholders}) OR parent_phone IN (
+           SELECT canonical_parent_phone FROM parent_accounts WHERE parent_account_id IN (${placeholders}) AND canonical_parent_phone IS NOT NULL
+         ))`,
+      [schoolId, term, year, ...accountIds, ...accountIds]
+    );
+    const activeIds = new Set(activeRows.filter(row => row.parent_account_id).map(row => String(row.parent_account_id)));
+    const activePhones = new Set(activeRows.filter(row => row.parent_phone).map(row => String(row.parent_phone)));
 
-    // Calculate amount per parent (based on child count at this school)
-    const parentDetails = [];
-    for (const phone of eligibleParentPhones) {
-      const [childRows] = await req.db.execute(
-        `SELECT COUNT(*) AS cnt FROM student_parent_map spm JOIN students s ON spm.student_id = s.student_id WHERE spm.parent_phone = ? AND s.school_id = ? AND s.enrollment_status = 'Active'`,
-        [phone, school_id]
+    const details = [];
+    for (const accountId of accountIds) {
+      const [accounts] = await req.db.execute(
+        'SELECT parent_account_id, canonical_parent_phone FROM parent_accounts WHERE parent_account_id = ? LIMIT 1',
+        [accountId]
       );
-      const childCount = Number(childRows[0]?.cnt || 0);
-      if (childCount <= 0) {
-        return res.status(400).json({ error: `Selected parent ${phone} has no active children at this school` });
-      }
-      const amount = pricePerChild * childCount;
-      parentDetails.push({ phone, childCount, amount });
+      if (!accounts.length) return res.status(400).json({ error: 'A selected parent account no longer exists' });
+      const parent = accounts[0];
+      if (activeIds.has(String(accountId)) || (parent.canonical_parent_phone && activePhones.has(String(parent.canonical_parent_phone)))) continue;
+
+      const [children] = await req.db.execute(
+        `SELECT COUNT(DISTINCT s.student_id) AS child_count
+         FROM parent_student_relationships r
+         JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
+         WHERE r.parent_account_id = ? AND r.school_id = ?
+           AND r.status = 'active' AND s.enrollment_status = 'Active'`,
+        [accountId, schoolId]
+      );
+      const childCount = Number(children[0]?.child_count || 0);
+      if (!childCount) return res.status(400).json({ error: 'A selected parent has no active learners at this school' });
+      details.push({
+        accountId,
+        parentPhone: parent.canonical_parent_phone || null,
+        childCount,
+        amount: Number(pricePerChild) * childCount
+      });
     }
 
-    const totalStudents = parentDetails.reduce((sum, p) => sum + p.childCount, 0);
-    const totalAmount = parentDetails.reduce((sum, p) => sum + p.amount, 0);
+    if (!details.length) return res.json({ success: true, status: 'completed', message: 'All selected parents already have active subscriptions', activated: 0 });
 
-    // Insert premium_bulk_payments record for tracking
-    const [resIns] = await req.db.execute(
-      `INSERT INTO premium_bulk_payments (school_id, term, year, amount, total_students, initiated_by_phone, payment_status)
+    const totalStudents = details.reduce((sum, parent) => sum + parent.childCount, 0);
+    const totalAmount = details.reduce((sum, parent) => sum + parent.amount, 0);
+    const [bulk] = await req.db.execute(
+      `INSERT INTO premium_bulk_payments
+       (school_id, term, year, amount, total_students, initiated_by_phone, payment_status)
        VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
-      [school_id, term, year, totalAmount, totalStudents, recorded_by || school_phone]
+      [schoolId, term, year, totalAmount, totalStudents, recorded_by || phone]
     );
-    paymentId = resIns.insertId;
+    paymentId = bulk.insertId;
     reference = `BAZPAY-${paymentId}`;
 
-    // Insert STK_PENDING payment_ledger rows for each selected parent with same reference
-    const conn = await req.db.getConnection();
+    const connection = await req.db.getConnection();
     try {
-      await conn.beginTransaction();
-      for (const p of parentDetails) {
-        await conn.execute(
-          `INSERT INTO payment_ledger (transaction_reference, amount, parent_phone, student_reference, payment_method, school_id, term, academic_year, notes, recorded_by, logged_at)
-           VALUES (?, ?, ?, ?, 'M-Pesa-Pending', ?, ?, ?, 'STK_PENDING', ?, NOW())`,
-          [`${reference}-${p.phone}`, p.amount, p.phone, `SUB-${p.phone}`, school_id, term, year, recorded_by || 'BAZAR']
+      await connection.beginTransaction();
+      for (const parent of details) {
+        await connection.execute(
+          `INSERT INTO payment_ledger
+           (transaction_reference, amount, parent_phone, parent_account_id, student_reference,
+            payment_method, school_id, term, academic_year, notes, recorded_by, logged_at)
+           VALUES (?, ?, ?, ?, ?, 'M-Pesa-Pending', ?, ?, ?, 'STK_PENDING', ?, NOW())`,
+          [`${reference}-${parent.accountId}`, parent.amount, parent.parentPhone, parent.accountId,
+            `SUB-ACCOUNT-${parent.accountId}`, schoolId, term, year, recorded_by || 'BAZAR']
         );
       }
-      await conn.commit();
+      await connection.commit();
     } catch (err) {
-      await conn.rollback();
+      await connection.rollback();
       throw err;
     } finally {
-      conn.release();
+      connection.release();
     }
 
-    // Ensure school has callback key
-    const [schoolRows] = await req.db.execute('SELECT mpesa_callback_key FROM schools WHERE school_id = ?', [school_id]);
-    const callbackKey = schoolRows[0]?.mpesa_callback_key || await ensureSchoolCallbackKey(req.db, school_id);
-
-    // Initiate STK push to school office phone
+    const [schoolRows] = await req.db.execute('SELECT mpesa_callback_key FROM schools WHERE school_id = ?', [schoolId]);
+    const callbackKey = schoolRows[0]?.mpesa_callback_key || await ensureSchoolCallbackKey(req.db, schoolId);
     const mpesa = require('../services/mpesa');
-    const stk = await mpesa.stkPush(school_phone, totalAmount, reference, 'School selected subscriptions payment', { callbackKey });
-
-    // Store the transaction reference in the bulk tracking row
+    const stk = await mpesa.stkPush(phone, totalAmount, reference, 'Bursar-sponsored parent subscriptions', { callbackKey });
     await req.db.execute('UPDATE premium_bulk_payments SET transaction_reference = ? WHERE payment_id = ?', [reference, paymentId]);
 
     if (stk.ResponseCode === '0' && stk.CheckoutRequestID) {
-      // Store the CheckoutRequestID so payment-status polling can resolve it
       await req.db.execute(
         'UPDATE premium_bulk_payments SET checkout_request_id = ? WHERE payment_id = ?',
         [stk.CheckoutRequestID, paymentId]
@@ -652,17 +810,20 @@ router.post('/pay-selected-subscriptions', async (req, res) => {
         "UPDATE payment_ledger SET checkout_request_id = ? WHERE transaction_reference LIKE CONCAT(?, '-%') AND notes = 'STK_PENDING'",
         [stk.CheckoutRequestID, reference]
       );
-      return res.json({ success: true, status: 'pending', checkout_request_id: stk.CheckoutRequestID, transaction_reference: reference, amount: totalAmount, total_students: totalStudents, parents: eligibleParentPhones.length });
+      return res.json({
+        success: true, status: 'pending', checkout_request_id: stk.CheckoutRequestID,
+        transaction_reference: reference, amount: totalAmount,
+        total_students: totalStudents, parents: details.length
+      });
     }
 
-    // Mark the bulk record and every parent allocation failed together.
     await req.db.execute("UPDATE premium_bulk_payments SET payment_status = 'failed' WHERE payment_id = ?", [paymentId]);
     await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference LIKE CONCAT(?, '-%') AND notes = 'STK_PENDING'", [reference]);
     return res.status(502).json({ error: 'M-Pesa STK push failed', detail: stk });
   } catch (err) {
     if (paymentId) await req.db.execute("UPDATE premium_bulk_payments SET payment_status = 'failed' WHERE payment_id = ? AND payment_status = 'pending'", [paymentId]).catch(() => {});
     if (reference) await req.db.execute("UPDATE payment_ledger SET notes = 'STK_FAILED' WHERE transaction_reference LIKE CONCAT(?, '-%') AND notes = 'STK_PENDING'", [reference]).catch(() => {});
-    console.error('[BAZAR SELECTED BULK STK]', err.message);
+    console.error('[BAZAR SELECTED SPONSORED SUBSCRIPTIONS]', err.message);
     res.status(500).json({ error: err.message });
   }
 });

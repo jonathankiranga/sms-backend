@@ -17,7 +17,6 @@ CREATE TABLE IF NOT EXISTS fee_assignments (
   fee_id INT NOT NULL,
   class_id INT,
   student_id CHAR(9),
-  adjusted_amount DECIMAL(10,2),
   waived BOOLEAN DEFAULT FALSE,
   FOREIGN KEY (fee_id) REFERENCES fee_structures(fee_id),
   FOREIGN KEY (class_id) REFERENCES classes(class_id),

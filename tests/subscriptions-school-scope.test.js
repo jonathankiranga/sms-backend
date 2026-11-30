@@ -5,6 +5,7 @@ const {
   resolveParentSchool,
   getTermPrice,
   applyParentPayment,
+  applySponsoredParentAccountPayment,
   autoActivateFromPrepaid
 } = require('../lib/subscriptions');
 
@@ -110,6 +111,40 @@ test('full payment updates the canonical profile and selected school subscriptio
   const subscriptionInsert = db.calls.find(call => call.sql.includes('INSERT INTO premium_subscriptions'));
   assert.equal(subscriptionInsert.params[0], 'SCH000001');
   assert.equal(subscriptionInsert.params[1], '0712345678');
+});
+
+test('bursar-sponsored subscription activates a parent account without a phone', async () => {
+  const calls = [];
+  const db = {
+    async execute(sql, params = []) {
+      calls.push({ sql, params });
+      if (sql.includes('FROM parent_accounts WHERE parent_account_id')) {
+        return [[{ parent_account_id: 901, canonical_parent_phone: null }]];
+      }
+      if (sql.includes('COUNT(DISTINCT s.student_id)')) return [[{ child_count: 2 }]];
+      if (sql.includes("setting_key = 'premium_price'")) return [[{ setting_value: '200' }]];
+      if (sql.includes('SELECT MAX(expires_at) AS current_expiry')) return [[{ current_expiry: null }]];
+      if (sql.includes('SELECT MIN(start_date) AS next_start')) return [[{ next_start: '2027-01-01' }]];
+      if (sql.includes('SELECT subscription_id FROM premium_subscriptions')) return [[]];
+      return [{ affectedRows: 1, insertId: 1 }];
+    }
+  };
+
+  const result = await applySponsoredParentAccountPayment(
+    db, 901, null, 400, 'SCH000001', 'Term 1', 2027
+  );
+
+  assert.equal(result.parent_account_id, 901);
+  assert.equal(result.child_count, 2);
+  assert.equal(result.terms_activated, 1);
+  const insert = calls.find(call => call.sql.includes('INSERT INTO premium_subscriptions'));
+  assert.ok(insert);
+  assert.equal(insert.params[0], 'SCH000001');
+  assert.equal(insert.params[1], 901);
+  assert.equal(insert.params[2], null);
+  assert.equal(insert.params[3], 'Term 1');
+  assert.equal(insert.params[4], 2027);
+  assert.equal(calls.some(call => call.sql.includes('UPDATE parent_profiles')), false);
 });
 
 test('early renewal extends from the existing school expiry date', async () => {
