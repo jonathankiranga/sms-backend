@@ -455,7 +455,7 @@ router.get('/report', async (req, res) => {
   const [dailyCollections] = await req.db.execute(
     `SELECT DATE(logged_at) AS date, payment_method, COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count
      FROM payment_ledger
-     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL
+     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL AND student_reference NOT LIKE 'SUB-%'
      GROUP BY DATE(logged_at), payment_method
      ORDER BY date DESC LIMIT 30`,
     [school_id, term, year]
