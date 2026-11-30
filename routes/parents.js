@@ -1133,4 +1133,53 @@ router.get('/academic-records/:phone', requireParentSession, wrap(async (req, re
   res.json(result);
 }));
 
+
+// GET /api/parents/:student_id/attendance
+// Attendance history is available only to a verified parent account with an
+// active relationship to the learner. Results are paginated newest first.
+router.get('/:student_id/attendance', requireParentSession, wrap(async (req, res) => {
+  if (!req.parentAccountId) return res.status(403).json({ error: 'A consolidated parent account is required' });
+
+  const studentId = String(req.params.student_id || '').trim();
+  if (!studentId) return res.status(400).json({ error: 'Student ID required' });
+
+  const [links] = await req.db.execute(
+    `SELECT s.student_id, s.full_name
+     FROM parent_student_relationships r
+     JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
+     WHERE r.parent_account_id = ? AND r.student_id = ?
+       AND r.status = 'active' AND s.enrollment_status = 'Active'
+     LIMIT 1`,
+    [req.parentAccountId, studentId]
+  );
+  if (!links.length) return res.status(404).json({ error: 'Learner not found in your linked children' });
+
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 30));
+  const offset = (page - 1) * limit;
+  const [countRows] = await req.db.execute(
+    'SELECT COUNT(*) AS total FROM attendance_logs WHERE student_id = ?',
+    [studentId]
+  );
+  const [records] = await req.db.execute(
+    `SELECT attendance_date, status, marked_at
+     FROM attendance_logs
+     WHERE student_id = ?
+     ORDER BY attendance_date DESC
+     LIMIT ? OFFSET ?`,
+    [studentId, limit, offset]
+  );
+
+  res.json({
+    student: links[0],
+    records,
+    pagination: {
+      page,
+      limit,
+      total: Number(countRows[0]?.total || 0),
+      pages: Math.ceil(Number(countRows[0]?.total || 0) / limit)
+    }
+  });
+}));
+
 module.exports = router;
