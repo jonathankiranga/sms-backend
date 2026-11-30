@@ -85,6 +85,38 @@ router.get('/schools', async (req, res) => {
   res.json({ schools: rows });
 });
 
+router.put('/schools/:id/sales-rep', async (req, res) => {
+  const { sales_rep_id } = req.body;
+  if (!sales_rep_id) return res.status(400).json({ error: 'sales_rep_id required' });
+  try {
+    const [schoolRows] = await req.db.execute(
+      'SELECT school_id FROM schools WHERE school_id = ? LIMIT 1',
+      [req.params.id]
+    );
+    if (schoolRows.length === 0) return res.status(404).json({ error: 'School not found' });
+
+    const [repRows] = await req.db.execute(
+      'SELECT rep_id, full_name FROM sales_reps WHERE rep_id = ? LIMIT 1',
+      [sales_rep_id]
+    );
+    if (repRows.length === 0) return res.status(404).json({ error: 'Sales representative not found' });
+
+    await req.db.execute(
+      'UPDATE schools SET sales_rep_id = ? WHERE school_id = ?',
+      [sales_rep_id, req.params.id]
+    );
+    return res.json({
+      success: true,
+      school_id: req.params.id,
+      sales_rep_id,
+      sales_rep_name: repRows[0].full_name
+    });
+  } catch (err) {
+    console.error('[SCHOOL SALES REP ASSIGNMENT]', err.message);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 // Shared M-Pesa helpers
 
 async function ensureMpesaCallbackKey(db, schoolId) {
@@ -477,6 +509,7 @@ router.post('/schools/setup', async (req, res) => {
         [repId, repName, sales_rep.phone || null, sales_rep.email || null, 'percent', commissionValue]
       );
     }
+    if (!repId) throw new Error('A sales representative must be selected or created before the school can be registered.');
 
     await conn.execute(
       `INSERT INTO schools (school_id, school_name, region, contact_name, contact_phone, contact_email,
