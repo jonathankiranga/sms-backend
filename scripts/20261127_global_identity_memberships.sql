@@ -336,7 +336,7 @@ BEGIN
   JOIN parent_profiles pp ON pp.parent_account_id = r.parent_account_id
   SET r.status = 'inactive'
   WHERE pp.parent_phone COLLATE utf8mb4_unicode_ci = OLD.parent_phone COLLATE utf8mb4_unicode_ci
-    AND r.student_id = OLD.student_id
+    AND r.student_id COLLATE utf8mb4_unicode_ci = OLD.student_id COLLATE utf8mb4_unicode_ci
     AND NOT EXISTS (
       SELECT 1
       FROM student_parent_map remaining_map
@@ -396,7 +396,7 @@ BEGIN
     END IF;
     SELECT staff_account_id INTO v_phone_account
     FROM staff_account_contacts
-    WHERE contact_type = 'phone' AND contact_value IN (v_normalized_phone, TRIM(NEW.phone))
+    WHERE contact_type = 'phone' AND contact_value COLLATE utf8mb4_unicode_ci IN (v_normalized_phone COLLATE utf8mb4_unicode_ci, TRIM(NEW.phone) COLLATE utf8mb4_unicode_ci)
     ORDER BY staff_account_id LIMIT 1;
   END IF;
 
@@ -463,7 +463,7 @@ BEGIN
       school_id = NEW.school_id,
       role = NEW.role,
       status = CASE WHEN NEW.active = 1 THEN 'active' ELSE 'inactive' END
-  WHERE teacher_id = NEW.teacher_id;
+  WHERE teacher_id COLLATE utf8mb4_unicode_ci = NEW.teacher_id COLLATE utf8mb4_unicode_ci;
 
   IF NULLIF(TRIM(NEW.email), '') IS NOT NULL THEN
     INSERT IGNORE INTO staff_account_contacts (staff_account_id, contact_type, contact_value)
