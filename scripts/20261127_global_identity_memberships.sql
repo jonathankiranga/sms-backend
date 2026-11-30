@@ -67,7 +67,7 @@ GROUP BY identity_key;
 
 UPDATE teachers t
 JOIN staff_accounts a
-  ON a.identity_key = CASE
+  ON a.identity_key COLLATE utf8mb4_unicode_ci = (CASE
     WHEN NULLIF(TRIM(t.email), '') IS NOT NULL
       THEN CONCAT('email:', LOWER(TRIM(t.email)))
     WHEN NULLIF(TRIM(t.phone), '') IS NOT NULL
@@ -81,7 +81,7 @@ JOIN staff_accounts a
           ELSE REPLACE(REPLACE(REPLACE(TRIM(t.phone), ' ', ''), '-', ''), '+', '')
         END)
     ELSE CONCAT('teacher:', t.teacher_id)
-  END
+  END) COLLATE utf8mb4_unicode_ci
 SET t.staff_account_id = a.staff_account_id;
 
 ALTER TABLE teachers
@@ -181,7 +181,7 @@ ALTER TABLE parent_profiles
 
 UPDATE parent_profiles p
 JOIN parent_accounts a
-  ON a.identity_key = CONCAT('phone:', p.parent_phone)
+  ON a.identity_key COLLATE utf8mb4_unicode_ci = CONCAT('phone:', p.parent_phone) COLLATE utf8mb4_unicode_ci
 SET p.parent_account_id = a.parent_account_id;
 
 ALTER TABLE parent_profiles
@@ -242,8 +242,8 @@ INSERT INTO parent_student_relationships
   (parent_account_id, student_id, school_id, relationship_type)
 SELECT p.parent_account_id, m.student_id, s.school_id, m.relationship
 FROM student_parent_map m
-JOIN parent_profiles p ON p.parent_phone = m.parent_phone
-JOIN students s ON s.student_id = m.student_id
+JOIN parent_profiles p ON p.parent_phone COLLATE utf8mb4_unicode_ci = m.parent_phone COLLATE utf8mb4_unicode_ci
+JOIN students s ON s.student_id COLLATE utf8mb4_unicode_ci = m.student_id COLLATE utf8mb4_unicode_ci
 WHERE p.parent_account_id IS NOT NULL
 ON DUPLICATE KEY UPDATE
   school_id = VALUES(school_id),
@@ -319,7 +319,7 @@ BEGIN
   SELECT pp.parent_account_id, NEW.student_id, s.school_id, NEW.relationship
   FROM parent_profiles pp
   JOIN students s ON s.student_id = NEW.student_id
-  WHERE pp.parent_phone = NEW.parent_phone
+  WHERE pp.parent_phone COLLATE utf8mb4_unicode_ci = NEW.parent_phone COLLATE utf8mb4_unicode_ci
     AND pp.parent_account_id IS NOT NULL
   ON DUPLICATE KEY UPDATE
     school_id = VALUES(school_id),
@@ -335,14 +335,14 @@ BEGIN
   UPDATE parent_student_relationships r
   JOIN parent_profiles pp ON pp.parent_account_id = r.parent_account_id
   SET r.status = 'inactive'
-  WHERE pp.parent_phone = OLD.parent_phone
+  WHERE pp.parent_phone COLLATE utf8mb4_unicode_ci = OLD.parent_phone COLLATE utf8mb4_unicode_ci
     AND r.student_id = OLD.student_id
     AND NOT EXISTS (
       SELECT 1
       FROM student_parent_map remaining_map
       JOIN parent_profiles remaining_parent
-        ON remaining_parent.parent_phone = remaining_map.parent_phone
-      WHERE remaining_map.student_id = OLD.student_id
+        ON remaining_parent.parent_phone COLLATE utf8mb4_unicode_ci = remaining_map.parent_phone COLLATE utf8mb4_unicode_ci
+      WHERE remaining_map.student_id COLLATE utf8mb4_unicode_ci = OLD.student_id COLLATE utf8mb4_unicode_ci
         AND remaining_parent.parent_account_id = r.parent_account_id
     );
 END$$
@@ -375,21 +375,21 @@ BEGIN
   IF NULLIF(TRIM(NEW.email), '') IS NOT NULL THEN
     SELECT COUNT(DISTINCT staff_account_id) INTO v_email_count
     FROM staff_account_contacts
-    WHERE contact_type = 'email' AND contact_value = LOWER(TRIM(NEW.email));
+    WHERE contact_type = 'email' AND contact_value COLLATE utf8mb4_unicode_ci = LOWER(TRIM(NEW.email)) COLLATE utf8mb4_unicode_ci;
     IF v_email_count > 1 THEN
       SIGNAL SQLSTATE '45000'
         SET MESSAGE_TEXT = 'Teacher email is linked to multiple staff identities; reconcile contacts first';
     END IF;
     SELECT staff_account_id INTO v_email_account
     FROM staff_account_contacts
-    WHERE contact_type = 'email' AND contact_value = LOWER(TRIM(NEW.email))
+    WHERE contact_type = 'email' AND contact_value COLLATE utf8mb4_unicode_ci = LOWER(TRIM(NEW.email)) COLLATE utf8mb4_unicode_ci
     ORDER BY staff_account_id LIMIT 1;
   END IF;
 
   IF NULLIF(TRIM(NEW.phone), '') IS NOT NULL THEN
     SELECT COUNT(DISTINCT staff_account_id) INTO v_phone_count
     FROM staff_account_contacts
-    WHERE contact_type = 'phone' AND contact_value IN (v_normalized_phone, TRIM(NEW.phone));
+    WHERE contact_type = 'phone' AND contact_value COLLATE utf8mb4_unicode_ci IN (v_normalized_phone COLLATE utf8mb4_unicode_ci, TRIM(NEW.phone) COLLATE utf8mb4_unicode_ci);
     IF v_phone_count > 1 THEN
       SIGNAL SQLSTATE '45000'
         SET MESSAGE_TEXT = 'Teacher phone is linked to multiple staff identities; reconcile contacts first';
