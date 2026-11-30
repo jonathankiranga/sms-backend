@@ -279,23 +279,6 @@ function api(path, opts) {
   });
 }
 
-// Auth
-function login() {
-  var pw = document.getElementById('admin-password').value;
-  fetch('/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) })
-    .then(function(r) { if (r.ok) return r.json(); throw new Error(); })
-    .then(function() {
-      ADMIN_KEY = pw;
-      sessionStorage.setItem('admin_key', pw);
-      document.getElementById('login-screen').style.display = 'none';
-      document.getElementById('app').style.display = 'flex';
-      loadSection('dashboard');
-    })
-    .catch(function() {
-      document.getElementById('login-error').style.display = 'block';
-    });
-}
-
 function logout() {
   sessionStorage.removeItem('admin_token');
   ADMIN_TOKEN = '';
