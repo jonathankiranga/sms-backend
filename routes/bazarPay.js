@@ -66,20 +66,41 @@ router.get('/dashboard', async (req, res) => {
   const termName = term || `Term ${Math.ceil((new Date().getMonth() + 1) / 4)}`;
   const yearName = year || new Date().getFullYear();
 
-  // Total fee structure amount for this term/year
+  // Sum configured fees per active learner. Optional packages count only when assigned.
   const [feeTotal] = await req.db.execute(
-    `SELECT COALESCE(SUM(COALESCE(fa.adjusted_amount, f.amount)), 0) AS total_expected
-     FROM (SELECT f.fee_id, f.amount, f.is_optional FROM fee_structures f WHERE f.school_id = ? AND f.term = ? AND f.academic_year = ?) f
-     JOIN fee_assignments fa ON f.fee_id = fa.fee_id
-     WHERE fa.waived = FALSE`,
-    [school_id, termName, yearName]
+    `SELECT COALESCE(SUM(student_due.total_due), 0) AS total_expected
+     FROM (
+       SELECT s.student_id,
+         SUM(CASE WHEN fee_waiver.waived = 1 THEN 0 ELSE f.amount END) AS total_due
+       FROM students s
+       JOIN fee_structures f ON f.school_id = s.school_id AND f.term = ? AND f.academic_year = ?
+       LEFT JOIN (
+         SELECT fa.fee_id, fa.class_id, fa.student_id, MAX(fa.waived) AS waived
+         FROM fee_assignments fa GROUP BY fa.fee_id, fa.class_id, fa.student_id
+       ) fee_waiver ON fee_waiver.fee_id = f.fee_id
+         AND (fee_waiver.class_id = s.class_id OR fee_waiver.student_id = s.student_id)
+       WHERE s.school_id = ? AND s.enrollment_status = 'Active'
+         AND (
+           (f.is_optional = FALSE AND (
+             NOT EXISTS (SELECT 1 FROM fee_assignments anyfa WHERE anyfa.fee_id = f.fee_id)
+             OR EXISTS (SELECT 1 FROM fee_assignments cfa WHERE cfa.fee_id = f.fee_id AND cfa.class_id = s.class_id)
+           ))
+           OR (f.is_optional = TRUE AND EXISTS (
+             SELECT 1 FROM fee_assignments ofa
+             WHERE ofa.fee_id = f.fee_id
+               AND (ofa.class_id = s.class_id OR ofa.student_id = s.student_id)
+           ))
+         )
+       GROUP BY s.student_id
+     ) student_due`,
+    [termName, yearName, school_id]
   );
 
   // Total paid (non-reversed)
   const [paidTotal] = await req.db.execute(
     `SELECT COALESCE(SUM(amount), 0) AS total_paid
      FROM payment_ledger
-     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL`,
+     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL AND student_reference NOT LIKE 'SUB-%'`,
     [school_id, termName, yearName]
   );
 
@@ -87,7 +108,7 @@ router.get('/dashboard', async (req, res) => {
   const [methodBreakdown] = await req.db.execute(
     `SELECT payment_method, COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count
      FROM payment_ledger
-     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL
+     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL AND student_reference NOT LIKE 'SUB-%'
      GROUP BY payment_method
      ORDER BY total DESC`,
     [school_id, termName, yearName]
@@ -249,29 +270,41 @@ router.get('/student-balances', async (req, res) => {
   studentSql += ' ORDER BY s.enrollment_status, c.class_name, s.full_name';
   const [students] = await req.db.execute(studentSql, studentParams);
 
-  // Get total fee amounts per student
+  // Fee totals are computed once per learner; assignment rows never multiply the configured amount.
   const feeTotalsSql = `SELECT s.student_id,
-       COALESCE(SUM(CASE WHEN fa.waived = FALSE THEN COALESCE(fa.adjusted_amount, f.amount) ELSE 0 END), 0) AS total_due
+       COALESCE(SUM(CASE WHEN COALESCE((
+         SELECT MAX(fa.waived) FROM fee_assignments fa
+         WHERE fa.fee_id = f.fee_id
+           AND (fa.student_id = s.student_id OR fa.class_id = s.class_id)
+       ), 0) = 1 THEN 0 ELSE f.amount END), 0) AS total_due
      FROM students s
      JOIN fee_structures f ON f.school_id = s.school_id AND f.term = ? AND f.academic_year = ?
-     LEFT JOIN fee_assignments fa ON fa.fee_id = f.fee_id
-       AND (fa.student_id = s.student_id OR fa.class_id = s.class_id)
      WHERE s.school_id = ?
        ${statusFilter !== 'all' ? 'AND s.enrollment_status = ?' : ''}
-       AND (f.is_optional = FALSE OR fa.assignment_id IS NOT NULL)
+       AND (
+         (f.is_optional = FALSE AND (
+           NOT EXISTS (SELECT 1 FROM fee_assignments anyfa WHERE anyfa.fee_id = f.fee_id)
+           OR EXISTS (SELECT 1 FROM fee_assignments cfa WHERE cfa.fee_id = f.fee_id AND cfa.class_id = s.class_id)
+         ))
+         OR (f.is_optional = TRUE AND EXISTS (
+           SELECT 1 FROM fee_assignments ofa
+           WHERE ofa.fee_id = f.fee_id
+             AND (ofa.class_id = s.class_id OR ofa.student_id = s.student_id)
+         ))
+       )
      GROUP BY s.student_id`;
   const feeTotalsParams = statusFilter !== 'all'
     ? [term, year, school_id, statusFilter]
     : [term, year, school_id];
   const [feeTotals] = await req.db.execute(feeTotalsSql, feeTotalsParams);
   const dueMap = {};
-  feeTotals.forEach(f => { dueMap[f.student_id] = parseFloat(f.total_due); });
+  feeTotals.forEach(f => { dueMap[f.student_id] = Number(f.total_due || 0); });
 
   // Get total paid per student
   const [paidTotals] = await req.db.execute(
     `SELECT student_reference, COALESCE(SUM(amount), 0) AS total_paid
      FROM payment_ledger
-     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL
+     WHERE school_id = ? AND term = ? AND academic_year = ? AND reversed_at IS NULL AND student_reference NOT LIKE 'SUB-%'
      GROUP BY student_reference`,
     [school_id, term, year]
   );
@@ -291,6 +324,7 @@ router.get('/student-balances', async (req, res) => {
       total_due: due,
       total_paid: paid,
       balance: Math.max(0, due - paid),
+      unpaid_percentage: due > 0 ? Math.round((Math.max(0, due - paid) / due) * 10000) / 100 : 0,
       overpaid: Math.max(0, paid - due),
       payment_status: paid >= due ? 'Paid' : paid > 0 ? 'Partial' : 'Unpaid'
     };
@@ -311,28 +345,48 @@ router.get('/statement/:student_id', async (req, res) => {
   );
   if (student.length === 0) return res.status(404).json({ error: 'Student not found' });
 
-  // Fee items breakdown
+  // Configured class fees plus optional packages assigned to the class or learner.
   const [feeItems] = await req.db.execute(
     `SELECT f.fee_id, f.fee_name, f.amount, f.is_optional,
-            COALESCE(fa.adjusted_amount, f.amount) AS effective_amount,
-            fa.waived, fa.assignment_id
+            f.amount AS effective_amount,
+            COALESCE((
+              SELECT MAX(fa.waived) FROM fee_assignments fa
+              WHERE fa.fee_id = f.fee_id
+                AND (fa.student_id = ? OR fa.class_id = ?)
+            ), 0) AS waived,
+            EXISTS (
+              SELECT 1 FROM fee_assignments fa
+              WHERE fa.fee_id = f.fee_id
+                AND (fa.student_id = ? OR fa.class_id = ?)
+            ) AS assignment_id
      FROM fee_structures f
-     LEFT JOIN fee_assignments fa ON f.fee_id = fa.fee_id AND (fa.student_id = ? OR fa.class_id = (SELECT class_id FROM students WHERE student_id = ?))
      WHERE f.school_id = ? AND f.term = ? AND f.academic_year = ?
+       AND (
+         (f.is_optional = FALSE AND (
+           NOT EXISTS (SELECT 1 FROM fee_assignments anyfa WHERE anyfa.fee_id = f.fee_id)
+           OR EXISTS (SELECT 1 FROM fee_assignments cfa WHERE cfa.fee_id = f.fee_id AND cfa.class_id = ?)
+         ))
+         OR (f.is_optional = TRUE AND EXISTS (
+           SELECT 1 FROM fee_assignments ofa
+           WHERE ofa.fee_id = f.fee_id
+             AND (ofa.class_id = ? OR ofa.student_id = ?)
+         ))
+       )
      ORDER BY f.fee_name`,
-    [student_id, student_id, student[0].school_id, term, year]
+    [student_id, student[0].class_id, student_id, student[0].class_id,
+      student[0].school_id, term, year, student[0].class_id, student[0].class_id, student_id]
   );
 
   // Transactions
   const [transactions] = await req.db.execute(
     `SELECT * FROM payment_ledger
-     WHERE student_reference = ? AND school_id = ? AND term = ? AND academic_year = ?
+     WHERE student_reference = ? AND school_id = ? AND term = ? AND academic_year = ? AND student_reference NOT LIKE 'SUB-%'
      ORDER BY logged_at DESC`,
     [student_id, req.bursar.school_id, term, year]
   );
 
-  const totalDue = feeItems.filter(f => !f.waived).reduce((sum, f) => sum + parseFloat(f.effective_amount), 0);
-  const totalPaid = transactions.filter(t => !t.reversed_at).reduce((sum, t) => sum + parseFloat(t.amount), 0);
+  const totalDue = feeItems.filter(f => !f.waived).reduce((sum, f) => sum + Number(f.effective_amount || 0), 0);
+  const totalPaid = transactions.filter(t => !t.reversed_at && !String(t.student_reference || '').startsWith('SUB-')).reduce((sum, t) => sum + Number(t.amount || 0), 0);
 
   res.json({
     student: student[0],
@@ -342,7 +396,8 @@ router.get('/statement/:student_id', async (req, res) => {
     summary: {
       total_due: totalDue,
       total_paid: totalPaid,
-      balance: totalDue - totalPaid,
+      balance: Math.max(0, totalDue - totalPaid),
+      unpaid_percentage: totalDue > 0 ? Math.round((Math.max(0, totalDue - totalPaid) / totalDue) * 10000) / 100 : 0,
       payment_status: totalPaid >= totalDue ? 'Paid' : totalPaid > 0 ? 'Partial' : 'Unpaid'
     }
   });
@@ -353,20 +408,47 @@ router.get('/report', async (req, res) => {
   const { school_id, term, year } = req.query;
   if (!school_id || !term || !year) return res.status(400).json({ error: 'school_id, term, year required' });
 
-  // Class-wise collection
+  // Aggregate fees and payments independently to prevent join multiplication.
   const [classReport] = await req.db.execute(
     `SELECT c.class_id, c.class_name, COUNT(DISTINCT s.student_id) AS student_count,
-            COALESCE(SUM(CASE WHEN fa.waived = FALSE THEN COALESCE(fa.adjusted_amount, f.amount) ELSE 0 END), 0) AS total_due,
-            COALESCE(SUM(p.amount), 0) AS total_paid
+            COALESCE(SUM(ft.total_due), 0) AS total_due,
+            COALESCE(SUM(pt.total_paid), 0) AS total_paid
      FROM classes c
      JOIN students s ON c.class_id = s.class_id AND s.enrollment_status = 'Active'
-     LEFT JOIN fee_assignments fa ON fa.class_id = c.class_id OR fa.student_id = s.student_id
-     LEFT JOIN fee_structures f ON fa.fee_id = f.fee_id AND f.term = ? AND f.academic_year = ?
-     LEFT JOIN payment_ledger p ON p.student_reference = s.student_id AND p.term = ? AND p.academic_year = ? AND p.school_id = ? AND p.reversed_at IS NULL
+     LEFT JOIN (
+       SELECT st.student_id,
+         SUM(CASE WHEN COALESCE((
+           SELECT MAX(fa.waived) FROM fee_assignments fa
+           WHERE fa.fee_id = f.fee_id
+             AND (fa.student_id = st.student_id OR fa.class_id = st.class_id)
+         ), 0) = 1 THEN 0 ELSE f.amount END) AS total_due
+       FROM students st
+       JOIN fee_structures f ON f.school_id = st.school_id AND f.term = ? AND f.academic_year = ?
+       WHERE st.school_id = ?
+         AND (
+           (f.is_optional = FALSE AND (
+             NOT EXISTS (SELECT 1 FROM fee_assignments anyfa WHERE anyfa.fee_id = f.fee_id)
+             OR EXISTS (SELECT 1 FROM fee_assignments cfa WHERE cfa.fee_id = f.fee_id AND cfa.class_id = st.class_id)
+           ))
+           OR (f.is_optional = TRUE AND EXISTS (
+             SELECT 1 FROM fee_assignments ofa
+             WHERE ofa.fee_id = f.fee_id
+               AND (ofa.class_id = st.class_id OR ofa.student_id = st.student_id)
+           ))
+         )
+       GROUP BY st.student_id
+     ) ft ON ft.student_id = s.student_id
+     LEFT JOIN (
+       SELECT student_reference, SUM(amount) AS total_paid
+       FROM payment_ledger
+       WHERE school_id = ? AND term = ? AND academic_year = ?
+         AND reversed_at IS NULL AND student_reference NOT LIKE 'SUB-%'
+       GROUP BY student_reference
+     ) pt ON pt.student_reference = s.student_id
      WHERE c.school_id = ?
      GROUP BY c.class_id, c.class_name
      ORDER BY c.class_name`,
-    [term, year, term, year, school_id, school_id]
+    [term, year, school_id, school_id, term, year, school_id]
   );
 
   // Daily collections
