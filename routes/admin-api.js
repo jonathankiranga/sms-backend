@@ -13,60 +13,115 @@ function genId(prefix) {
   return `${prefix}${ts}${rand}`.toUpperCase().slice(0, 20);
 }
 
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'jonathankiranga@gmail.com';
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'jonathankiranga@gmail.com').trim().toLowerCase();
+const ADMIN_PHONE = (process.env.ADMIN_PHONE || '254725999521').replace(/\D/g, '');
 
-// ─── ADMIN EMAIL-OTP LOGIN ─────────────────────────────────────────
-// POST /admin/api/request-otp  { email }  → sends OTP if email is the admin email
-// POST /admin/api/verify-otp   { session_id, code } → returns bearer token (session_id)
+function normalizeAdminPhone(value) {
+  let phone = String(value || '').trim().replace(/[\s()-]/g, '');
+  if (phone.startsWith('+')) phone = phone.slice(1);
+  if (phone.startsWith('0')) phone = '254' + phone.slice(1);
+  return phone;
+}
+
+// Admin OTP login: accept only the configured administrator email or phone.
 router.post('/request-otp', async (req, res) => {
-  const { email } = req.body;
-  if (!email) return res.status(400).json({ error: 'Email required' });
-  if (email.toLowerCase() !== ADMIN_EMAIL.toLowerCase()) {
-    return res.status(404).json({ error: 'No admin account with that email' });
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const phone = normalizeAdminPhone(req.body.phone);
+  const useEmail = Boolean(email);
+  if (useEmail && email !== ADMIN_EMAIL) {
+    return res.status(404).json({ error: 'This email is not authorised for administrator access.' });
   }
-  const code = Math.floor(1000 + Math.random() * 9000).toString();
+  if (!useEmail && (!phone || phone !== ADMIN_PHONE)) {
+    return res.status(404).json({ error: 'This phone number is not authorised for administrator access.' });
+  }
+
+  const code = crypto.randomInt(100000, 1000000).toString();
   const sessionId = crypto.randomBytes(32).toString('hex');
-  await req.db.execute(
-    'INSERT INTO otp_sessions (session_id, phone, email, code, expires_at, verified) VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE), FALSE)',
-    [sessionId, '', email, code]
-  );
+  const destinationEmail = useEmail ? ADMIN_EMAIL : '';
+  const destinationPhone = useEmail ? '' : ADMIN_PHONE;
+
   try {
-    const { sendEmailOtp } = require('../services/messaging');
-    await sendEmailOtp(email, code);
-  } catch (e) {
-    console.error('Admin OTP send failed (non-blocking):', e.message);
-    if (process.env.NODE_ENV !== 'production') console.log('=== Admin OTP for', email, ':', code, '===');
+    await req.db.execute(
+      'INSERT INTO otp_sessions (session_id, phone, email, code, expires_at, verified) VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE), FALSE)',
+      [sessionId, destinationPhone, destinationEmail, code]
+    );
+
+    let delivery;
+    if (useEmail) {
+      if (process.env.NODE_ENV === 'production' && !process.env.RESEND_API_KEY) {
+        throw new Error('Email OTP delivery is not configured.');
+      }
+      delivery = await require('../services/messaging').sendEmailOtp(ADMIN_EMAIL, code);
+      if (!delivery || delivery.status !== 'sent') {
+        throw new Error(delivery && delivery.error ? delivery.error : 'Email OTP delivery failed.');
+      }
+    } else {
+      if (process.env.NODE_ENV === 'production' && (!process.env.AT_API_KEY || !process.env.AT_USERNAME)) {
+        throw new Error("Africa's Talking SMS is not configured.");
+      }
+      delivery = await require('../services/messaging').sendOtp(ADMIN_PHONE, code);
+      if (!delivery || delivery.error || delivery.provider === 'log' || delivery.provider === 'none') {
+        throw new Error(delivery && delivery.error ? String(delivery.error) : 'Africa\'s Talking did not confirm SMS delivery.');
+      }
+      const recipient = delivery.SMSMessageData && delivery.SMSMessageData.Recipients && delivery.SMSMessageData.Recipients[0];
+      if (!recipient || !(['success', 'sent', 'queued'].includes(String(recipient.status || '').toLowerCase()) || ['100', '101', '102'].includes(String(recipient.statusCode || '')))) {
+        throw new Error(recipient && recipient.status ? 'Africa\'s Talking SMS status: ' + recipient.status : 'Africa\'s Talking did not confirm SMS delivery.');
+      }
+    }
+
+    return res.json({
+      session_id: sessionId,
+      channel: useEmail ? 'email' : 'phone',
+      destination: useEmail ? ADMIN_EMAIL : '+254' + ADMIN_PHONE.slice(3),
+      message: 'Verification code sent.'
+    });
+  } catch (err) {
+    await req.db.execute('DELETE FROM otp_sessions WHERE session_id = ?', [sessionId]).catch(() => {});
+    console.error('[ADMIN OTP DELIVERY]', err.message);
+    return res.status(502).json({ error: err.message || 'Unable to send verification code.' });
   }
-  res.json({ session_id: sessionId, message: 'OTP sent' });
 });
 
 router.post('/verify-otp', async (req, res) => {
-  const { session_id, code } = req.body;
-  if (!session_id || !code) return res.status(400).json({ error: 'Missing session_id or code' });
+  const sessionId = String(req.body.session_id || '').trim();
+  const code = String(req.body.code || '').trim();
+  if (!sessionId || !/^\d{6}$/.test(code)) {
+    return res.status(400).json({ error: 'Enter the six-digit verification code.' });
+  }
+
   const [rows] = await req.db.execute(
-    'SELECT email FROM otp_sessions WHERE session_id = ? AND code = ? AND expires_at > NOW() AND verified = FALSE',
-    [session_id, code]
+    'SELECT email, phone FROM otp_sessions WHERE session_id = ? AND code = ? AND expires_at > NOW() AND verified = FALSE',
+    [sessionId, code]
   );
-  if (rows.length === 0) return res.status(401).json({ error: 'Invalid or expired code' });
-  await req.db.execute('UPDATE otp_sessions SET verified = TRUE, expires_at = DATE_ADD(NOW(), INTERVAL 4 HOUR) WHERE session_id = ?', [session_id]);
-  res.json({ email: rows[0].email, session_id, verified: true, token: session_id });
+  if (rows.length === 0) return res.status(401).json({ error: 'Invalid or expired verification code.' });
+
+  const email = String(rows[0].email || '').toLowerCase();
+  const phone = normalizeAdminPhone(rows[0].phone);
+  if (email !== ADMIN_EMAIL && phone !== ADMIN_PHONE) {
+    return res.status(403).json({ error: 'This OTP session is not authorised for administrator access.' });
+  }
+
+  await req.db.execute(
+    'UPDATE otp_sessions SET verified = TRUE, expires_at = DATE_ADD(NOW(), INTERVAL 4 HOUR) WHERE session_id = ?',
+    [sessionId]
+  );
+  return res.json({ email: email || null, phone: phone || null, session_id: sessionId, verified: true, token: sessionId });
 });
 
 async function requireAuth(req, res, next) {
-  const key = req.headers['x-admin-key'];
-  if (ADMIN_PASSWORD && key && key === ADMIN_PASSWORD) return next();
-  // Accept a verified OTP session as bearer token when the session's email is the admin email
   const auth = (req.headers.authorization || '').trim();
   if (auth.startsWith('Bearer ')) {
     const sessionId = auth.split(' ')[1];
     const [rows] = await req.db.execute(
-      'SELECT email, verified, expires_at FROM otp_sessions WHERE session_id = ?',
+      'SELECT email, phone, verified, expires_at FROM otp_sessions WHERE session_id = ? AND code REGEXP \'^[0-9]{6}$\'',
       [sessionId]
     );
     if (rows.length > 0 && rows[0].verified && rows[0].expires_at && new Date(rows[0].expires_at) > new Date()) {
-      if ((rows[0].email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
-        req.adminEmail = rows[0].email;
+      const email = String(rows[0].email || '').toLowerCase();
+      const phone = normalizeAdminPhone(rows[0].phone);
+      if (email === ADMIN_EMAIL || phone === ADMIN_PHONE) {
+        req.adminEmail = email || null;
+        req.adminPhone = phone || null;
         return next();
       }
     }

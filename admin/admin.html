@@ -113,17 +113,21 @@ tbody tr:hover{background:var(--hover)}
 <div id="login-screen">
   <div class="box">
     <h1>Education APP</h1>
-    <p>Admin Panel</p>
-    <div style="display:flex;gap:8px;margin-bottom:12px">
-      <button id="google-signin" onclick="startGoogle()" style="flex:1;padding:12px;background:#DB4437;color:#fff;border:none;border-radius:8px;font-weight:600;cursor:pointer">Sign in with Google</button>
-      <button id="use-password" onclick="showPassword()" style="padding:12px;background:#fff;color:#7B4F9B;border:1px solid #E2E8F0;border-radius:8px;cursor:pointer">Password</button>
+    <p>Administrator sign-in</p>
+    <label for="admin-channel" style="display:block;font-size:12px;font-weight:600;color:#64748B;margin-bottom:6px">Verification method</label>
+    <select id="admin-channel" onchange="updateOtpDestination()" style="width:100%;padding:12px;border:1px solid #E2E8F0;border-radius:8px;font-size:14px;margin-bottom:12px">
+      <option value="email">Email OTP</option>
+      <option value="phone">SMS OTP</option>
+    </select>
+    <input id="admin-destination" type="email" value="jonathankiranga@gmail.com" placeholder="Administrator email" autocomplete="username">
+    <button id="request-otp-button" onclick="requestAdminOtp()">Send verification code</button>
+    <div id="otp-code-box" style="display:none;margin-top:16px">
+      <label for="admin-otp-code" style="display:block;font-size:12px;font-weight:600;color:#64748B;margin-bottom:6px">Six-digit verification code</label>
+      <input id="admin-otp-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Enter verification code">
+      <button onclick="verifyAdminOtp()">Verify and sign in</button>
     </div>
-    <div id="pw-box" style="display:block">
-      <input type="password" id="admin-password" placeholder="Admin password">
-      <button onclick="login()" style="margin-top:8px">Sign In</button>
-      <div id="login-error" style="display:none">Invalid password</div>
-      <div style="font-size:12px;color:#64748B;margin-top:8px">If no Google credentials are configured, the Google sign-in will auto-login as the default admin (jonathankiranga@gmail.com) for development/testing only.</div>
-    </div>
+    <div id="login-error" style="display:none;color:#EF4444;font-size:13px;text-align:center;margin-top:12px"></div>
+    <div id="login-message" style="font-size:12px;color:#64748B;margin-top:12px;text-align:center"></div>
   </div>
 </div>
 
@@ -171,50 +175,99 @@ tbody tr:hover{background:var(--hover)}
 </div>
 
 <script>
-var ADMIN_KEY = sessionStorage.getItem('admin_key') || '';
 var ADMIN_TOKEN = sessionStorage.getItem('admin_token') || '';
-var ADMIN_OAUTH_EMAIL = sessionStorage.getItem('admin_oauth_email') || '';
 var API_BASE = '/admin/api';
+var ADMIN_OTP_SESSION = '';
 
 function getHeaders() {
-  const headers = { 'Content-Type': 'application/json' };
-  if (ADMIN_KEY) headers['x-admin-key'] = ADMIN_KEY;
+  var headers = { 'Content-Type': 'application/json' };
   if (ADMIN_TOKEN) headers['Authorization'] = 'Bearer ' + ADMIN_TOKEN;
   return headers;
 }
 
-// On load, capture admin_email from query params (set by OAuth callback)
-(function() {
-  const params = new URLSearchParams(window.location.search);
-  const ae = params.get('admin_email');
-  const err = params.get('error');
-  const dev = params.get('dev');
-  if (err) {
-    // show a short message about OAuth error
-    document.getElementById('login-error').style.display = 'block';
-    document.getElementById('login-error').textContent = 'OAuth error: ' + err;
+function updateOtpDestination() {
+  var channel = document.getElementById('admin-channel').value;
+  var input = document.getElementById('admin-destination');
+  if (channel === 'phone') {
+    input.type = 'tel';
+    input.value = '+254725999521';
+    input.placeholder = 'Administrator phone number';
+  } else {
+    input.type = 'email';
+    input.value = 'jonathankiranga@gmail.com';
+    input.placeholder = 'Administrator email';
   }
-  const token = params.get('admin_token');
-  if (token && ae) {
-    sessionStorage.setItem('admin_token', token);
-    sessionStorage.setItem('admin_oauth_email', ae);
-    ADMIN_TOKEN = token;
-    ADMIN_OAUTH_EMAIL = ae;
-    // Remove the one-time bearer token from the address bar after storing it.
-    window.history.replaceState({}, document.title, window.location.pathname);
+  document.getElementById('otp-code-box').style.display = 'none';
+  document.getElementById('login-message').textContent = '';
+  document.getElementById('login-error').style.display = 'none';
+  ADMIN_OTP_SESSION = '';
+}
+
+function requestAdminOtp() {
+  var channel = document.getElementById('admin-channel').value;
+  var destination = document.getElementById('admin-destination').value.trim();
+  var payload = channel === 'email' ? { email: destination } : { phone: destination };
+  var message = document.getElementById('login-message');
+  var error = document.getElementById('login-error');
+  var button = document.getElementById('request-otp-button');
+  error.style.display = 'none';
+  message.textContent = 'Sending verification code...';
+  button.disabled = true;
+
+  fetch(API_BASE + '/request-otp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }).then(function(response) {
+    return response.json().then(function(data) {
+      if (!response.ok) throw new Error(data.error || 'Could not send verification code.');
+      return data;
+    });
+  }).then(function(data) {
+    ADMIN_OTP_SESSION = data.session_id;
+    document.getElementById('otp-code-box').style.display = 'block';
+    message.textContent = 'Verification code sent to ' + data.destination + '. It expires in five minutes.';
+  }).catch(function(err) {
+    error.textContent = err.message;
+    error.style.display = 'block';
+    message.textContent = '';
+  }).finally(function() {
+    button.disabled = false;
+  });
+}
+
+function verifyAdminOtp() {
+  var code = document.getElementById('admin-otp-code').value.trim();
+  var error = document.getElementById('login-error');
+  var message = document.getElementById('login-message');
+  if (!ADMIN_OTP_SESSION) {
+    error.textContent = 'Request a verification code first.';
+    error.style.display = 'block';
+    return;
+  }
+  error.style.display = 'none';
+  message.textContent = 'Verifying code...';
+
+  fetch(API_BASE + '/verify-otp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: ADMIN_OTP_SESSION, code: code })
+  }).then(function(response) {
+    return response.json().then(function(data) {
+      if (!response.ok) throw new Error(data.error || 'Verification failed.');
+      return data;
+    });
+  }).then(function(data) {
+    ADMIN_TOKEN = data.token;
+    sessionStorage.setItem('admin_token', ADMIN_TOKEN);
     document.getElementById('login-screen').style.display = 'none';
     document.getElementById('app').style.display = 'flex';
     loadSection('dashboard');
-  }
-})();
-
-function showPassword() {
-  document.getElementById('pw-box').style.display = 'block';
-}
-
-function startGoogle() {
-  // Redirect to backend OAuth start
-  window.location.href = '/admin/auth/google';
+  }).catch(function(err) {
+    error.textContent = err.message;
+    error.style.display = 'block';
+    message.textContent = '';
+  });
 }
 
 function api(path, opts) {
@@ -226,37 +279,15 @@ function api(path, opts) {
   });
 }
 
-// Auth
-function login() {
-  var pw = document.getElementById('admin-password').value;
-  fetch('/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) })
-    .then(function(r) { if (r.ok) return r.json(); throw new Error(); })
-    .then(function() {
-      ADMIN_KEY = pw;
-      sessionStorage.setItem('admin_key', pw);
-      document.getElementById('login-screen').style.display = 'none';
-      document.getElementById('app').style.display = 'flex';
-      loadSection('dashboard');
-    })
-    .catch(function() {
-      document.getElementById('login-error').style.display = 'block';
-    });
-}
-
 function logout() {
-  sessionStorage.removeItem('admin_key');
   sessionStorage.removeItem('admin_token');
-  sessionStorage.removeItem('admin_oauth_email');
-  ADMIN_KEY = '';
   ADMIN_TOKEN = '';
-  ADMIN_OAUTH_EMAIL = '';
   document.getElementById('app').style.display = 'none';
   document.getElementById('login-screen').style.display = 'flex';
-  document.getElementById('admin-password').value = '';
 }
 
 // Check session
-if (ADMIN_KEY || ADMIN_TOKEN) {
+if (ADMIN_TOKEN) {
   document.getElementById('login-screen').style.display = 'none';
   document.getElementById('app').style.display = 'flex';
 }
@@ -1272,7 +1303,7 @@ function showMsg(id, text, success) {
 }
 
 // Auto-load dashboard
-if (ADMIN_KEY || ADMIN_TOKEN) loadSection('dashboard');
+if (ADMIN_TOKEN) loadSection('dashboard');
 </script>
 </body>
 </html>
