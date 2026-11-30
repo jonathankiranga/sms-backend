@@ -38,7 +38,8 @@ process.on('unhandledRejection', (reason, promise) => {
 
 const app = express();
 const defaultOrigins = 'https://teacher-frontend.vercel.app,https://parent-frontend.vercel.app,https://headteacher-frontend.vercel.app,https://admin.smarternowapps.co.ke,https://bazar.smarternowapps.co.ke,https://teacher.smarternowapps.co.ke,https://principle.smarternowapps.co.ke,https://parent.smarternowapps.co.ke,https://sales.smarternowapps.co.ke,http://localhost:5173,http://localhost:3000';
-const configuredOrigins = (process.env.CORS_ORIGIN || '').split(',').map(o => o.trim()).filter(Boolean);
+// CORS_ALLOWED_ORIGINS is the canonical production setting; retain CORS_ORIGIN for compatibility.
+const configuredOrigins = (process.env.CORS_ALLOWED_ORIGINS || process.env.CORS_ORIGIN || '').split(',').map(o => o.trim()).filter(Boolean);
 const allowedOrigins = [...new Set([...configuredOrigins, ...defaultOrigins.split(',')])];
 
 function isAllowedOrigin(origin) {
