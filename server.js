@@ -192,7 +192,7 @@ async function executeSqlFile(connection, filePath) {
 
 async function verifyIdentitySchema(connection) {
   const requiredTables = ['staff_accounts','staff_account_contacts','teacher_school_memberships','parent_accounts','parent_account_contacts','parent_student_relationships'];
-  const requiredTriggers = ['trg_parent_profile_before_insert','trg_parent_profile_after_insert','trg_parent_profile_after_update','trg_student_parent_after_insert','trg_student_parent_after_delete','trg_teacher_before_insert','trg_teacher_after_insert','trg_teacher_after_update'];
+  const requiredTriggers = ['trg_parent_profile_before_insert','trg_parent_profile_after_insert','trg_parent_profile_after_update','trg_student_parent_after_insert','trg_student_parent_after_delete'];
   const [tables] = await connection.query("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()");
   const tableSet = new Set(tables.map(r => r.TABLE_NAME));
   const [triggers] = await connection.query("SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()");
@@ -315,7 +315,7 @@ async function runMigrationsIfNeeded() {
     const legacyFiles = (await fs.readdir(dir))
       .filter(name => name.endsWith('.sql') &&
         (/^\\d{4}/.test(name) || /^migration_/i.test(name) || /^zz_\\d{8}_/.test(name)) &&
-        name !== baseFile && name !== '20261127_global_identity_memberships.sql')
+        name !== baseFile && name !== '20261127_global_identity_memberships.sql' && name !== '20261201_move_teacher_identity_to_application.sql')
       .sort();
 
     // These files describe destructive transitions from superseded schemas.
@@ -392,9 +392,9 @@ async function runMigrationsIfNeeded() {
       console.log('[MIGRATION] Previously applied identity migration verified.');
     } else {
       const [objects] = await conn.query("SELECT COUNT(*) AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('staff_accounts','staff_account_contacts','teacher_school_memberships','parent_accounts','parent_account_contacts','parent_student_relationships')");
-      const [triggerObjects] = await conn.query("SELECT COUNT(*) AS n FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN ('trg_parent_profile_before_insert','trg_parent_profile_after_insert','trg_parent_profile_after_update','trg_student_parent_after_insert','trg_student_parent_after_delete','trg_teacher_before_insert','trg_teacher_after_insert','trg_teacher_after_update')");
+      const [triggerObjects] = await conn.query("SELECT COUNT(*) AS n FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN ('trg_parent_profile_before_insert','trg_parent_profile_after_insert','trg_parent_profile_after_update','trg_student_parent_after_insert','trg_student_parent_after_delete')");
       if (Number(objects[0].n) || Number(triggerObjects[0].n)) {
-        throw new Error('Partial/unrecorded identity migration detected (' + objects[0].n + '/6 tables, ' + triggerObjects[0].n + '/8 triggers). Automatic retry blocked; restore the pre-migration backup or reconcile manually.');
+        throw new Error('Partial/unrecorded identity migration detected (' + objects[0].n + '/6 tables, ' + triggerObjects[0].n + '/5 parent/student triggers). Automatic retry blocked; restore the pre-migration backup or reconcile manually.');
       }
 
       const [teacherCount] = await conn.query('SELECT COUNT(*) AS n FROM teachers');
@@ -411,6 +411,56 @@ async function runMigrationsIfNeeded() {
       await conn.query('INSERT INTO migrations_history (name,details) VALUES (?,?)', [identityFile, count + ' SQL statements executed; validation passed']);
       console.log('[MIGRATION] Identity migration applied and verified.');
     }
+    // Teacher identity and school membership are synchronized by lib/identity.js.
+    // Verify every existing teacher has a real account and matching school membership
+    // before removing the legacy triggers that previously maintained those records.
+    const [identityGaps] = await conn.query(`
+      SELECT COUNT(*) AS n
+      FROM teachers t
+      LEFT JOIN staff_accounts a ON a.staff_account_id = t.staff_account_id
+      LEFT JOIN teacher_school_memberships m
+        ON m.teacher_id = t.teacher_id
+       AND m.school_id = t.school_id
+       AND m.staff_account_id = t.staff_account_id
+       AND m.role = t.role
+      WHERE t.staff_account_id IS NULL
+         OR a.staff_account_id IS NULL
+         OR m.membership_id IS NULL
+    `);
+    if (Number(identityGaps[0].n) > 0) {
+      throw new Error('Teacher trigger removal blocked: ' + identityGaps[0].n + ' teacher record(s) are missing a matching staff identity or school membership. Reconcile these records before retrying.');
+    }
+
+    const teacherIdentityMigration = '20261201_move_teacher_identity_to_application.sql';
+    const [teacherIdentityDone] = await conn.query(
+      'SELECT name FROM migrations_history WHERE name=?',
+      [teacherIdentityMigration]
+    );
+    const teacherIdentityPath = path.join(dir, teacherIdentityMigration);
+    const [legacyTeacherTriggers] = await conn.query(
+      "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN ('trg_teacher_before_insert','trg_teacher_after_insert','trg_teacher_after_update')"
+    );
+    if (legacyTeacherTriggers.length) {
+      console.log('[MIGRATION] Removing legacy teacher triggers after application identity verification.');
+      const count = await executeSqlFile(conn, teacherIdentityPath);
+      if (teacherIdentityDone.length) {
+        await conn.query(
+          'UPDATE migrations_history SET details=? WHERE name=?',
+          [count + ' SQL statements re-applied after teacher identity coverage validation', teacherIdentityMigration]
+        );
+      } else {
+        await conn.query(
+          'INSERT INTO migrations_history (name,details) VALUES (?,?)',
+          [teacherIdentityMigration, count + ' SQL statements executed after teacher identity coverage validation']
+        );
+      }
+    } else if (!teacherIdentityDone.length) {
+      await conn.query(
+        'INSERT INTO migrations_history (name,details) VALUES (?,?)',
+        [teacherIdentityMigration, 'Legacy teacher triggers were already absent; application identity coverage validated']
+      );
+    }
+
     console.log('[MIGRATION] Database schema is up to date.');
   } catch (error) {
     console.error('[MIGRATION] Startup migration failed:', error);
