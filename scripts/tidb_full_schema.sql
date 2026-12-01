@@ -788,3 +788,261 @@ CREATE TABLE IF NOT EXISTS terms_acceptance (
   ip_address VARCHAR(45) NULL,
   PRIMARY KEY (teacher_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================================
+-- CANONICAL MYSQL ADDITIONS (all identity writes are application-managed)
+-- No database triggers are created by this setup.
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS staff_accounts (
+  staff_account_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  identity_key VARCHAR(160) NOT NULL,
+  full_name VARCHAR(100) NOT NULL,
+  primary_email VARCHAR(120) NULL,
+  primary_phone VARCHAR(20) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (staff_account_id),
+  UNIQUE KEY uq_staff_identity_key (identity_key),
+  KEY idx_staff_accounts_email (primary_email),
+  KEY idx_staff_accounts_phone (primary_phone)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE teachers
+  ADD KEY idx_teachers_school_phone_role (school_id, phone, role),
+  ADD KEY idx_teachers_school_email_role (school_id, email, role),
+  ADD KEY idx_teachers_staff_account (staff_account_id),
+  ADD CONSTRAINT fk_teacher_staff_account FOREIGN KEY (staff_account_id)
+    REFERENCES staff_accounts(staff_account_id);
+
+CREATE TABLE IF NOT EXISTS staff_account_contacts (
+  contact_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  staff_account_id BIGINT UNSIGNED NOT NULL,
+  contact_type ENUM('email','phone') NOT NULL,
+  contact_value VARCHAR(120) NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (contact_id),
+  UNIQUE KEY uq_staff_contact_per_account (staff_account_id, contact_type, contact_value),
+  KEY idx_staff_contact_lookup (contact_type, contact_value),
+  CONSTRAINT fk_staff_contact_account FOREIGN KEY (staff_account_id)
+    REFERENCES staff_accounts(staff_account_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS teacher_school_memberships (
+  membership_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  staff_account_id BIGINT UNSIGNED NOT NULL,
+  teacher_id CHAR(9) NOT NULL,
+  school_id CHAR(9) NOT NULL,
+  role ENUM('teacher','head','bursar','school_admin') NOT NULL DEFAULT 'teacher',
+  status ENUM('active','inactive','suspended') NOT NULL DEFAULT 'active',
+  joined_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  ended_at DATETIME NULL,
+  PRIMARY KEY (membership_id),
+  UNIQUE KEY uq_teacher_membership_teacher (teacher_id),
+  UNIQUE KEY uq_teacher_membership_school_role (staff_account_id, school_id, role),
+  KEY idx_teacher_membership_school_status (school_id, status),
+  CONSTRAINT fk_teacher_membership_account FOREIGN KEY (staff_account_id) REFERENCES staff_accounts(staff_account_id),
+  CONSTRAINT fk_teacher_membership_teacher FOREIGN KEY (teacher_id) REFERENCES teachers(teacher_id),
+  CONSTRAINT fk_teacher_membership_school FOREIGN KEY (school_id) REFERENCES schools(school_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS parent_accounts (
+  parent_account_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  identity_key VARCHAR(160) NOT NULL,
+  national_id_hash CHAR(64) NULL,
+  canonical_parent_phone VARCHAR(20) NULL,
+  full_name VARCHAR(100) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (parent_account_id),
+  UNIQUE KEY uq_parent_account_identity (identity_key),
+  UNIQUE KEY uq_parent_account_phone (canonical_parent_phone),
+  UNIQUE KEY uq_parent_accounts_national_id_hash (national_id_hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE parent_profiles
+  ADD CONSTRAINT fk_parent_profile_account FOREIGN KEY (parent_account_id)
+    REFERENCES parent_accounts(parent_account_id);
+
+CREATE TABLE IF NOT EXISTS parent_account_contacts (
+  contact_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  parent_account_id BIGINT UNSIGNED NOT NULL,
+  contact_type ENUM('email','phone') NOT NULL,
+  contact_value VARCHAR(120) NOT NULL,
+  is_primary TINYINT(1) NOT NULL DEFAULT 0,
+  verified_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (contact_id),
+  UNIQUE KEY uq_parent_contact_per_account (parent_account_id, contact_type, contact_value),
+  KEY idx_parent_contact_lookup (contact_type, contact_value),
+  CONSTRAINT fk_parent_contact_account FOREIGN KEY (parent_account_id)
+    REFERENCES parent_accounts(parent_account_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS parent_student_relationships (
+  relationship_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  parent_account_id BIGINT UNSIGNED NOT NULL,
+  student_id CHAR(9) NOT NULL,
+  school_id CHAR(9) NOT NULL,
+  relationship_type VARCHAR(30) NULL,
+  is_primary TINYINT(1) NOT NULL DEFAULT 0,
+  can_view_results TINYINT(1) NOT NULL DEFAULT 1,
+  can_view_fees TINYINT(1) NOT NULL DEFAULT 1,
+  status ENUM('active','inactive') NOT NULL DEFAULT 'active',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (relationship_id),
+  UNIQUE KEY uq_parent_student_relationship (parent_account_id, student_id),
+  KEY idx_parent_relationship_school (school_id, status),
+  CONSTRAINT fk_parent_relationship_account FOREIGN KEY (parent_account_id) REFERENCES parent_accounts(parent_account_id),
+  CONSTRAINT fk_parent_relationship_student FOREIGN KEY (student_id) REFERENCES students(student_id),
+  CONSTRAINT fk_parent_relationship_school FOREIGN KEY (school_id) REFERENCES schools(school_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE otp_sessions
+  ADD CONSTRAINT fk_otp_parent_account FOREIGN KEY (parent_account_id)
+    REFERENCES parent_accounts(parent_account_id);
+
+ALTER TABLE payment_ledger
+  ADD CONSTRAINT fk_payment_ledger_parent_account FOREIGN KEY (parent_account_id)
+    REFERENCES parent_accounts(parent_account_id);
+
+ALTER TABLE premium_subscriptions
+  ADD CONSTRAINT fk_premium_subscriptions_parent_account FOREIGN KEY (parent_account_id)
+    REFERENCES parent_accounts(parent_account_id);
+
+CREATE TABLE IF NOT EXISTS sales_reps (
+  rep_id VARCHAR(20) NOT NULL,
+  full_name VARCHAR(120) NOT NULL,
+  phone VARCHAR(20) NULL,
+  email VARCHAR(120) NULL,
+  commission_type ENUM('percent','flat') NOT NULL DEFAULT 'percent',
+  commission_value DECIMAL(10,2) NOT NULL DEFAULT 0,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (rep_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS commission_payments (
+  payment_id INT AUTO_INCREMENT PRIMARY KEY,
+  rep_id VARCHAR(20) NOT NULL,
+  term VARCHAR(10) NOT NULL,
+  year YEAR NOT NULL,
+  commission_amount DECIMAL(10,2) NOT NULL,
+  revenue_base DECIMAL(10,2) NOT NULL,
+  payment_status ENUM('pending','approved','rejected','paid','failed') NOT NULL DEFAULT 'pending',
+  request_notes TEXT NULL,
+  approved_by VARCHAR(100) NULL,
+  approved_at DATETIME NULL,
+  rejection_reason TEXT NULL,
+  payment_reference VARCHAR(50) NULL,
+  paid_at DATETIME NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL ON UPDATE CURRENT_TIMESTAMP,
+  FOREIGN KEY (rep_id) REFERENCES sales_reps(rep_id) ON DELETE CASCADE,
+  UNIQUE KEY uq_rep_term_year (rep_id, term, year)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS commission_calculations (
+  calculation_id INT AUTO_INCREMENT PRIMARY KEY,
+  rep_id VARCHAR(20) NOT NULL,
+  school_id CHAR(9) NOT NULL,
+  term VARCHAR(10) NOT NULL,
+  year YEAR NOT NULL,
+  revenue_amount DECIMAL(10,2) NOT NULL,
+  commission_type ENUM('percent','flat') NOT NULL,
+  commission_value DECIMAL(10,2) NOT NULL,
+  calculated_commission DECIMAL(10,2) NOT NULL,
+  calculated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (rep_id) REFERENCES sales_reps(rep_id) ON DELETE CASCADE,
+  FOREIGN KEY (school_id) REFERENCES schools(school_id) ON DELETE CASCADE,
+  KEY idx_rep_term_year (rep_id, term, year),
+  KEY idx_school_term_year (school_id, term, year)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS commission_audit_log (
+  log_id INT AUTO_INCREMENT PRIMARY KEY,
+  action_type ENUM('calculated','requested','approved','rejected','paid','failed') NOT NULL,
+  payment_id INT NULL,
+  rep_id VARCHAR(20) NOT NULL,
+  term VARCHAR(10) NOT NULL,
+  year YEAR NOT NULL,
+  performed_by VARCHAR(100) NULL,
+  details JSON NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_rep (rep_id),
+  KEY idx_payment (payment_id),
+  KEY idx_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS rep_wallets (
+  wallet_id INT AUTO_INCREMENT PRIMARY KEY,
+  rep_id VARCHAR(20) NOT NULL UNIQUE,
+  balance DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  total_credited DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  total_withdrawn DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  updated_at DATETIME NULL ON UPDATE CURRENT_TIMESTAMP,
+  FOREIGN KEY (rep_id) REFERENCES sales_reps(rep_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS wallet_transactions (
+  txn_id INT AUTO_INCREMENT PRIMARY KEY,
+  rep_id VARCHAR(20) NOT NULL,
+  txn_type ENUM('credit','debit') NOT NULL,
+  amount DECIMAL(10,2) NOT NULL,
+  balance_after DECIMAL(10,2) NOT NULL,
+  description VARCHAR(255) NOT NULL,
+  reference_id VARCHAR(100) NULL,
+  reference_type VARCHAR(50) NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (rep_id) REFERENCES sales_reps(rep_id) ON DELETE CASCADE,
+  KEY idx_rep_id (rep_id),
+  KEY idx_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS wallet_withdrawals (
+  withdrawal_id INT AUTO_INCREMENT PRIMARY KEY,
+  rep_id VARCHAR(20) NOT NULL,
+  amount DECIMAL(10,2) NOT NULL,
+  status ENUM('pending','processing','completed','failed') NOT NULL DEFAULT 'pending',
+  mpesa_phone VARCHAR(20) NOT NULL,
+  mpesa_reference VARCHAR(100) NULL,
+  checkout_request_id VARCHAR(100) NULL,
+  failure_reason TEXT NULL,
+  requested_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  completed_at DATETIME NULL,
+  FOREIGN KEY (rep_id) REFERENCES sales_reps(rep_id) ON DELETE CASCADE,
+  KEY idx_rep_id (rep_id),
+  KEY idx_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS mpesa_stk_callbacks (
+  checkout_request_id VARCHAR(100) NOT NULL,
+  merchant_request_id VARCHAR(100) NULL,
+  result_code VARCHAR(10) NOT NULL,
+  result_desc VARCHAR(500) NULL,
+  amount DECIMAL(12,2) NULL,
+  mpesa_receipt_number VARCHAR(30) NULL,
+  payer_phone VARCHAR(20) NULL,
+  callback_payload LONGTEXT NULL,
+  processing_status ENUM('received','completed','failed','unmatched') NOT NULL DEFAULT 'received',
+  processed_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (checkout_request_id),
+  UNIQUE KEY uq_mpesa_stk_receipt (mpesa_receipt_number),
+  KEY idx_mpesa_stk_status (processing_status, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS terms_acceptance (
+  teacher_id VARCHAR(40) NOT NULL,
+  accepted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  ip_address VARCHAR(45) NULL,
+  PRIMARY KEY (teacher_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+-- Final collation assertion: every table in this schema is InnoDB/utf8mb4_unicode_ci.
+SELECT TABLE_NAME, TABLE_COLLATION
+FROM information_schema.TABLES
+WHERE TABLE_SCHEMA = DATABASE()
+  AND TABLE_TYPE = 'BASE TABLE'
+  AND TABLE_COLLATION <> 'utf8mb4_unicode_ci';
