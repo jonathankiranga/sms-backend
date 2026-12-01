@@ -1,4 +1,41 @@
--- CLEAN MYSQL INSTALL FOR F-- FreeSchool — Full TiDB-compatible MySQL schema.
+-- CLEAN MYSQL INSTALL FOR FreeSchool / CBC backend
+-- DESTRUCTIVE: this removes every existing TABLE in goldleaf_freeschool.
+-- Run only because you confirmed this database contains no data to preserve.
+-- It does not drop the database itself or change cPanel database grants.
+-- All tables and the database default use utf8mb4_unicode_ci.
+-- No database triggers are created.
+
+CREATE DATABASE IF NOT EXISTS goldleaf_freeschool
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_unicode_ci;
+ALTER DATABASE goldleaf_freeschool
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_unicode_ci;
+USE goldleaf_freeschool;
+
+SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;
+SET SESSION group_concat_max_len = 100000;
+SET FOREIGN_KEY_CHECKS = 0;
+
+-- Remove the existing empty schema, regardless of its previous table layout.
+SET @existing_tables = (
+  SELECT GROUP_CONCAT(CONCAT('`', TABLE_NAME, '`') SEPARATOR ',')
+  FROM information_schema.TABLES
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_TYPE = 'BASE TABLE'
+);
+SET @drop_tables_sql = IF(
+  @existing_tables IS NULL,
+  'SELECT 1',
+  CONCAT('DROP TABLE ', @existing_tables)
+);
+PREPARE drop_existing_tables FROM @drop_tables_sql;
+EXECUTE drop_existing_tables;
+DEALLOCATE PREPARE drop_existing_tables;
+
+SET FOREIGN_KEY_CHECKS = 1;
+
+-- FreeSchool — Full TiDB-compatible MySQL schema.
 -- Run against a newly created empty database only.
 -- Keep all database credentials in environment variables or a secret manager;
 -- never place connection strings or passwords in this SQL file or Git history.
