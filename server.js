@@ -425,8 +425,7 @@ async function runMigrationsIfNeeded() {
       }
     }
     // Teacher identity and school membership are synchronized by lib/identity.js.
-    // Verify every existing teacher has a real account and matching school membership
-    // before removing the legacy triggers that previously maintained those records.
+    // Verify existing records have matching accounts and memberships.
     const [identityGaps] = await conn.query(`
       SELECT COUNT(*) AS n
       FROM teachers t
@@ -441,7 +440,7 @@ async function runMigrationsIfNeeded() {
          OR m.membership_id IS NULL
     `);
     if (Number(identityGaps[0].n) > 0) {
-      throw new Error('Teacher trigger removal blocked: ' + identityGaps[0].n + ' teacher record(s) are missing a matching staff identity or school membership. Reconcile these records before retrying.');
+      throw new Error('Teacher identity validation failed: ' + identityGaps[0].n + ' teacher record(s) are missing a matching staff identity or school membership. Reconcile these records before restarting.');
     }
 
     // Database triggers have been removed and are not part of the runtime
