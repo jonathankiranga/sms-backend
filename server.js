@@ -436,24 +436,29 @@ async function runMigrationsIfNeeded() {
       'SELECT name FROM migrations_history WHERE name=?',
       [teacherIdentityMigration]
     );
-    if (!teacherIdentityDone.length) {
-      const teacherIdentityPath = path.join(dir, teacherIdentityMigration);
-      const [legacyTeacherTriggers] = await conn.query(
-        "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN ('trg_teacher_before_insert','trg_teacher_after_insert','trg_teacher_after_update')"
-      );
-      if (legacyTeacherTriggers.length) {
-        console.log('[MIGRATION] Removing legacy teacher triggers after application identity verification.');
-        const count = await executeSqlFile(conn, teacherIdentityPath);
+    const teacherIdentityPath = path.join(dir, teacherIdentityMigration);
+    const [legacyTeacherTriggers] = await conn.query(
+      "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN ('trg_teacher_before_insert','trg_teacher_after_insert','trg_teacher_after_update')"
+    );
+    if (legacyTeacherTriggers.length) {
+      console.log('[MIGRATION] Removing legacy teacher triggers after application identity verification.');
+      const count = await executeSqlFile(conn, teacherIdentityPath);
+      if (teacherIdentityDone.length) {
         await conn.query(
-          'INSERT INTO migrations_history (name,details) VALUES (?,?)',
-          [teacherIdentityMigration, count + ' SQL statements executed after teacher identity coverage validation']
+          'UPDATE migrations_history SET details=? WHERE name=?',
+          [count + ' SQL statements re-applied after teacher identity coverage validation', teacherIdentityMigration]
         );
       } else {
         await conn.query(
           'INSERT INTO migrations_history (name,details) VALUES (?,?)',
-          [teacherIdentityMigration, 'Legacy teacher triggers were already absent; application identity coverage validated']
+          [teacherIdentityMigration, count + ' SQL statements executed after teacher identity coverage validation']
         );
       }
+    } else if (!teacherIdentityDone.length) {
+      await conn.query(
+        'INSERT INTO migrations_history (name,details) VALUES (?,?)',
+        [teacherIdentityMigration, 'Legacy teacher triggers were already absent; application identity coverage validated']
+      );
     }
 
     console.log('[MIGRATION] Database schema is up to date.');
