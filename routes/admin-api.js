@@ -35,7 +35,7 @@ router.post('/request-otp', async (req, res) => {
     return res.status(404).json({ error: 'This phone number is not authorised for administrator access.' });
   }
 
-  const code = crypto.randomInt(100000, 1000000).toString();
+  const code = crypto.randomInt(1000, 10000).toString();
   const sessionId = crypto.randomBytes(32).toString('hex');
   const destinationEmail = useEmail ? ADMIN_EMAIL : '';
   const destinationPhone = useEmail ? '' : ADMIN_PHONE;
@@ -85,8 +85,8 @@ router.post('/request-otp', async (req, res) => {
 router.post('/verify-otp', async (req, res) => {
   const sessionId = String(req.body.session_id || '').trim();
   const code = String(req.body.code || '').trim();
-  if (!sessionId || !/^\d{6}$/.test(code)) {
-    return res.status(400).json({ error: 'Enter the six-digit verification code.' });
+  if (!sessionId || !/^\d{4}$/.test(code)) {
+    return res.status(400).json({ error: 'Enter the four-digit verification code.' });
   }
 
   const [rows] = await req.db.execute(
@@ -113,7 +113,7 @@ async function requireAuth(req, res, next) {
   if (auth.startsWith('Bearer ')) {
     const sessionId = auth.split(' ')[1];
     const [rows] = await req.db.execute(
-      'SELECT email, phone, verified, expires_at FROM otp_sessions WHERE session_id = ? AND code REGEXP \'^[0-9]{6}$\'',
+      'SELECT email, phone, verified, expires_at FROM otp_sessions WHERE session_id = ? AND code REGEXP \'^[0-9]{4}$\'',
       [sessionId]
     );
     if (rows.length > 0 && rows[0].verified && rows[0].expires_at && new Date(rows[0].expires_at) > new Date()) {
