@@ -486,6 +486,7 @@ app.post('/api/seed-demo', async (req, res) => {
     if (!phone) return res.status(400).json({ error: 'phone required in body' });
     const oldPhone = '254712345678';
     await db.execute('UPDATE teachers SET phone = ? WHERE teacher_id = ?', [phone, 'TCHWX001']);
+    await syncTeacherIdentity(db, 'TCHWX001');
     await db.execute('UPDATE parent_profiles SET parent_phone = ? WHERE parent_phone = ?', [phone, oldPhone]);
     await db.execute('UPDATE student_parent_map SET parent_phone = ? WHERE parent_phone = ?', [phone, oldPhone]);
     await db.execute('UPDATE payment_ledger SET parent_phone = ? WHERE parent_phone = ?', [phone, oldPhone]);
