@@ -75,8 +75,9 @@ CREATE TABLE IF NOT EXISTS teachers (
   push_subscription JSON       NULL,
   password_hash   VARCHAR(255) NULL,
   active          TINYINT(1)  NOT NULL DEFAULT 1,
-  UNIQUE KEY uq_phone_role (phone, role),
-  UNIQUE KEY uq_email_role (email, role),
+  KEY idx_teachers_school_phone_role (school_id, phone, role),
+  KEY idx_teachers_school_email_role (school_id, email, role),
+  KEY idx_teachers_staff_account (staff_account_id),
   FOREIGN KEY (school_id) REFERENCES schools(school_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -381,6 +382,7 @@ CREATE TABLE IF NOT EXISTS premium_subscriptions (
   created_at      DATETIME     DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_school_parent_term (school_id, parent_phone, term, year),
   KEY idx_premium_subscriptions_parent_account (parent_account_id),
+  UNIQUE KEY uq_school_parent_account_term (school_id, parent_account_id, term, year),
   FOREIGN KEY (school_id) REFERENCES schools(school_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -559,9 +561,6 @@ CREATE TABLE IF NOT EXISTS staff_accounts (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 ALTER TABLE teachers
-  ADD KEY idx_teachers_school_phone_role (school_id, phone, role),
-  ADD KEY idx_teachers_school_email_role (school_id, email, role),
-  ADD KEY idx_teachers_staff_account (staff_account_id),
   ADD CONSTRAINT fk_teacher_staff_account FOREIGN KEY (staff_account_id)
     REFERENCES staff_accounts(staff_account_id);
 
