@@ -393,11 +393,30 @@ async function runMigrationsIfNeeded() {
     } else {
       const [objects] = await conn.query("SELECT COUNT(*) AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('staff_accounts','staff_account_contacts','teacher_school_memberships','parent_accounts','parent_account_contacts','parent_student_relationships')");
       const [triggerObjects] = await conn.query("SELECT COUNT(*) AS n FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN ('trg_parent_profile_before_insert','trg_parent_profile_after_insert','trg_parent_profile_after_update','trg_student_parent_after_insert','trg_student_parent_after_delete')");
-      if (Number(objects[0].n) || Number(triggerObjects[0].n)) {
-        throw new Error('Partial/unrecorded identity migration detected (' + objects[0].n + '/6 tables, ' + triggerObjects[0].n + '/5 parent/student triggers). Automatic retry blocked; restore the pre-migration backup or reconcile manually.');
-      }
+      const existingIdentityTables = Number(objects[0].n);
+      const existingParentTriggers = Number(triggerObjects[0].n);
 
-      const [teacherCount] = await conn.query('SELECT COUNT(*) AS n FROM teachers');
+      if (existingIdentityTables === 6 && existingParentTriggers === 5) {
+        // The migration may have completed its DDL/data work before the process
+        // stopped, but failed before migrations_history was updated. Do not
+        // replay ALTER TABLE/CREATE TRIGGER statements. Validate the existing
+        // data and schema, then safely reconcile the missing history record.
+        console.log('[MIGRATION] Complete identity objects already exist without a history record; validating before reconciliation.');
+        await runSqlChecks(conn, path.join(dir, 'validate_global_identity_migration.sql'), true);
+        await verifyIdentitySchema(conn);
+        await conn.query(
+          'INSERT INTO migrations_history (name,details) VALUES (?,?)',
+          [identityFile, 'Existing identity schema and data validated; migration history reconciled without replaying DDL']
+        );
+        console.log('[MIGRATION] Existing identity migration validated and history reconciled.');
+      } else if (existingIdentityTables !== 0 || existingParentTriggers !== 0) {
+        throw new Error(
+          'Identity migration is genuinely incomplete (' +
+          existingIdentityTables + '/6 tables, ' +
+          existingParentTriggers + '/5 parent/student triggers). No migration SQL was replayed. Complete or repair the missing schema objects before restarting.'
+        );
+      } else {
+        const [teacherCount] = await conn.query('SELECT COUNT(*) AS n FROM teachers');
       const [parentCount] = await conn.query('SELECT COUNT(*) AS n FROM parent_profiles');
       if (Number(teacherCount[0].n) || Number(parentCount[0].n)) {
         console.log('[MIGRATION] Running read-only identity preflight checks.');
@@ -410,6 +429,7 @@ async function runMigrationsIfNeeded() {
       await verifyIdentitySchema(conn);
       await conn.query('INSERT INTO migrations_history (name,details) VALUES (?,?)', [identityFile, count + ' SQL statements executed; validation passed']);
       console.log('[MIGRATION] Identity migration applied and verified.');
+      }
     }
     // Teacher identity and school membership are synchronized by lib/identity.js.
     // Verify every existing teacher has a real account and matching school membership
