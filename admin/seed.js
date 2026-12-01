@@ -14,6 +14,7 @@ const mysql = require('mysql2/promise');
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
+const { syncTeacherIdentity } = require('../lib/identity');
 
 async function getConn() {
   return mysql.createConnection({
@@ -48,6 +49,7 @@ async function main() {
       if (!schoolId || !fullName || !phone) { console.log('Usage: add-head <schoolId> <fullName> <phone>'); break; }
       const tid = 'TCH' + Date.now().toString(36).toUpperCase();
       await conn.execute('INSERT INTO teachers (teacher_id, full_name, phone, school_id, role) VALUES (?, ?, ?, ?, ?)', [tid, fullName, phone, schoolId, 'head']);
+      await syncTeacherIdentity(conn, tid);
       console.log('School head added:', tid, fullName);
       break;
     }
@@ -56,6 +58,7 @@ async function main() {
       if (!schoolId2 || !fullName2 || !phone2) { console.log('Usage: add-teacher <schoolId> <fullName> <phone>'); break; }
       const tid2 = 'TCH' + Date.now().toString(36).toUpperCase();
       await conn.execute('INSERT INTO teachers (teacher_id, full_name, phone, school_id, role) VALUES (?, ?, ?, ?, ?)', [tid2, fullName2, phone2, schoolId2, 'teacher']);
+      await syncTeacherIdentity(conn, tid2);
       console.log('Teacher added:', tid2, fullName2);
       break;
     }

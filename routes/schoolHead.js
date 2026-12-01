@@ -4,6 +4,7 @@ const router = express.Router();
 const { verifyToken } = require('../lib/auth');
 const { generateUniqueId, nextTeacherId } = require('../lib/ids');
 const { readSession, resolveStaff } = require('../lib/staffAuth');
+const { ensureStaffIdentity, syncTeacherIdentity } = require('../lib/identity');
 
 async function requireHead(req, res) {
   const session = await readSession(req);
@@ -87,7 +88,7 @@ router.get('/:schoolId/students/:studentId', async (req, res) => {
 // Create a teacher or bursar (only headteacher). Creating headteachers is restricted to admin only.
 router.post('/:schoolId/teachers', async (req, res) => {
   const head = await requireSchoolManager(req, res);
-  if (!head) return; // response already sent
+  if (!head) return;
 
   const { full_name, phone, email, role } = req.body;
   const cleanRole = (role || 'teacher').toLowerCase();
@@ -95,20 +96,31 @@ router.post('/:schoolId/teachers', async (req, res) => {
   if (cleanRole !== 'teacher' && cleanRole !== 'bursar') return res.status(400).json({ error: 'Invalid role. Must be teacher or bursar.' });
   if (!full_name || !phone) return res.status(400).json({ error: 'Name and phone required' });
 
-  const teacherId = await nextTeacherId(req.db);
-  const [existing] = await req.db.execute('SELECT teacher_id FROM teachers WHERE school_id = ? AND phone = ? AND role = ? LIMIT 1', [req.params.schoolId, phone, cleanRole]);
-  if (existing.length > 0) return res.status(409).json({ error: 'Phone already registered for this role' });
-  if (email) {
-    const [emailExisting] = await req.db.execute('SELECT teacher_id FROM teachers WHERE school_id = ? AND email = ? AND role = ? LIMIT 1', [req.params.schoolId, email, cleanRole]);
-    if (emailExisting.length > 0) return res.status(409).json({ error: 'Email already registered for this role' });
-  }
+  const conn = await req.db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [existing] = await conn.execute('SELECT teacher_id FROM teachers WHERE school_id = ? AND phone = ? AND role = ? LIMIT 1', [req.params.schoolId, phone, cleanRole]);
+    if (existing.length > 0) { await conn.rollback(); return res.status(409).json({ error: 'Phone already registered for this role' }); }
+    if (email) {
+      const [emailExisting] = await conn.execute('SELECT teacher_id FROM teachers WHERE school_id = ? AND email = ? AND role = ? LIMIT 1', [req.params.schoolId, email, cleanRole]);
+      if (emailExisting.length > 0) { await conn.rollback(); return res.status(409).json({ error: 'Email already registered for this role' }); }
+    }
 
-  await req.db.execute(
-    'INSERT INTO teachers (teacher_id, full_name, phone, email, school_id, role) VALUES (?, ?, ?, ?, ?, ?)',
-    [teacherId, full_name, phone, email || null, req.params.schoolId, cleanRole]
-  );
-
-  res.json({ teacher_id: teacherId, full_name, phone, email: email || null, role: cleanRole });
+    const teacherId = await nextTeacherId(conn);
+    await conn.execute(
+      'INSERT INTO teachers (teacher_id, full_name, phone, email, school_id, role) VALUES (?, ?, ?, ?, ?, ?)',
+      [teacherId, full_name, phone, email || null, req.params.schoolId, cleanRole]
+    );
+    await ensureStaffIdentity(conn, {
+      teacher_id: teacherId, full_name, phone, email: email || null,
+      school_id: req.params.schoolId, role: cleanRole, active: 1
+    });
+    await conn.commit();
+    res.json({ teacher_id: teacherId, full_name, phone, email: email || null, role: cleanRole });
+  } catch (err) {
+    await conn.rollback();
+    res.status(500).json({ error: err.message });
+  } finally { conn.release(); }
 });
 
 // Delete a teacher (only headteacher)
@@ -122,11 +134,20 @@ router.delete('/:schoolId/teachers/:teacherId', async (req, res) => {
 
   // Preserve the global staff identity and historical records. Removing a
   // school membership deactivates it rather than deleting the identity row.
-  await req.db.execute(
-    "UPDATE teachers SET active = 0 WHERE teacher_id = ? AND school_id = ?",
-    [req.params.teacherId, req.params.schoolId]
-  );
-  res.json({ deleted: true, archived: true, membership_status: 'inactive' });
+  const conn = await req.db.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.execute(
+      "UPDATE teachers SET active = 0 WHERE teacher_id = ? AND school_id = ?",
+      [req.params.teacherId, req.params.schoolId]
+    );
+    await syncTeacherIdentity(conn, req.params.teacherId);
+    await conn.commit();
+    res.json({ deleted: true, archived: true, membership_status: 'inactive' });
+  } catch (err) {
+    await conn.rollback();
+    res.status(500).json({ error: err.message });
+  } finally { conn.release(); }
 });
 
 // Update a teacher (only headteacher of that school). Headteachers may toggle
@@ -143,8 +164,17 @@ router.patch('/:schoolId/teachers/:teacherId', async (req, res) => {
   if (t.length === 0) return res.status(404).json({ error: 'Teacher not found in this school' });
   if (t[0].role === 'head') return res.status(403).json({ error: 'Cannot deactivate the school head' });
 
-  await req.db.execute('UPDATE teachers SET active = ? WHERE teacher_id = ?', [active ? 1 : 0, req.params.teacherId]);
-  res.json({ teacher_id: req.params.teacherId, active: active ? 1 : 0 });
+  const conn = await req.db.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.execute('UPDATE teachers SET active = ? WHERE teacher_id = ?', [active ? 1 : 0, req.params.teacherId]);
+    await syncTeacherIdentity(conn, req.params.teacherId);
+    await conn.commit();
+    res.json({ teacher_id: req.params.teacherId, active: active ? 1 : 0 });
+  } catch (err) {
+    await conn.rollback();
+    res.status(500).json({ error: err.message });
+  } finally { conn.release(); }
 });
 
 // Create a class — only headteacher of the school may create classes
