@@ -96,48 +96,69 @@ const otpLimiter = rateLimit({
 
 app.use(express.json());
 
-// cPanel shared-hosting MySQL defaults. Keep host and credentials configurable:
-// cPanel commonly uses localhost:3306; SSL is opt-in unless the host requires it.
-const dbSslEnabled = String(process.env.DB_SSL || 'false').toLowerCase() === 'true';
-const dbSslConfig = dbSslEnabled
+// Database connection settings are supplied by the hosting environment.
+// Use DATABASE_URL OR the complete DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME set.
+function requiredEnv(name) {
+  const value = process.env[name];
+  if (value === undefined || value === '') {
+    throw new Error('Missing required environment variable: ' + name);
+  }
+  return value;
+}
+
+const dbSslValue = String(process.env.DB_SSL || 'false').toLowerCase();
+if (!['true', 'false'].includes(dbSslValue)) {
+  throw new Error('DB_SSL must be either "true" or "false".');
+}
+const dbSslConfig = dbSslValue === 'true'
   ? (process.env.DB_SSL_CA
       ? { ca: process.env.DB_SSL_CA, minVersion: 'TLSv1.2' }
       : { minVersion: 'TLSv1.2' })
   : false;
 
-// Support both DATABASE_URL and individual DB_* environment variables.
 let poolConfig;
 if (process.env.DATABASE_URL) {
-  const u = new URL(process.env.DATABASE_URL);
+  const databaseUrl = new URL(process.env.DATABASE_URL);
+  const databaseName = decodeURIComponent(databaseUrl.pathname.replace(/^\\/+/, ''));
+  if (!databaseUrl.hostname || !databaseUrl.port || !databaseUrl.username ||
+      !databaseUrl.password || !databaseName) {
+    throw new Error('DATABASE_URL must include host, port, username, password, and database name.');
+  }
   poolConfig = {
-    host: u.hostname,
-    port: Number.parseInt(u.port, 10) || 3306,
-    user: decodeURIComponent(u.username),
-    password: decodeURIComponent(u.password),
-    database: decodeURIComponent(u.pathname.replace(/^\/+/, '')),
-    ssl: dbSslConfig,
-    waitForConnections: true,
-    connectionLimit: 5,
-    queueLimit: 0,
-    connectTimeout: 10000,
-    enableKeepAlive: true,
-    keepAliveInitialDelay: 0
+    host: databaseUrl.hostname,
+    port: Number.parseInt(databaseUrl.port, 10),
+    user: decodeURIComponent(databaseUrl.username),
+    password: decodeURIComponent(databaseUrl.password),
+    database: databaseName,
+    ssl: dbSslConfig
   };
 } else {
+  const dbPort = Number.parseInt(requiredEnv('DB_PORT'), 10);
+  if (!Number.isInteger(dbPort) || dbPort < 1 || dbPort > 65535) {
+    throw new Error('DB_PORT must be a valid TCP port number.');
+  }
   poolConfig = {
-    host: process.env.DB_HOST || 'localhost',
-    port: Number.parseInt(process.env.DB_PORT || '3306', 10),
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    database: process.env.DB_NAME || 'goldleaf_freeschool',
-    ssl: dbSslConfig,
-    waitForConnections: true,
-    connectionLimit: 5,
-    queueLimit: 0,
-    connectTimeout: 10000,
-    enableKeepAlive: true,
-    keepAliveInitialDelay: 0
+    host: requiredEnv('DB_HOST'),
+    port: dbPort,
+    user: requiredEnv('DB_USER'),
+    password: requiredEnv('DB_PASSWORD'),
+    database: requiredEnv('DB_NAME'),
+    ssl: dbSslConfig
   };
+}
+
+poolConfig.waitForConnections = true;
+poolConfig.connectionLimit = Number.parseInt(process.env.DB_CONNECTION_LIMIT || '5', 10);
+poolConfig.queueLimit = Number.parseInt(process.env.DB_QUEUE_LIMIT || '0', 10);
+poolConfig.connectTimeout = Number.parseInt(process.env.DB_CONNECT_TIMEOUT || '10000', 10);
+poolConfig.enableKeepAlive = true;
+poolConfig.keepAliveInitialDelay = Number.parseInt(process.env.DB_KEEPALIVE_INITIAL_DELAY || '0', 10);
+
+if (!Number.isInteger(poolConfig.connectionLimit) || poolConfig.connectionLimit < 1 ||
+    !Number.isInteger(poolConfig.queueLimit) || poolConfig.queueLimit < 0 ||
+    !Number.isInteger(poolConfig.connectTimeout) || poolConfig.connectTimeout < 1 ||
+    !Number.isInteger(poolConfig.keepAliveInitialDelay) || poolConfig.keepAliveInitialDelay < 0) {
+  throw new Error('Invalid database pool settings. Check DB_CONNECTION_LIMIT, DB_QUEUE_LIMIT, DB_CONNECT_TIMEOUT, and DB_KEEPALIVE_INITIAL_DELAY.');
 }
 const pool = mysql.createPool(poolConfig);
 
