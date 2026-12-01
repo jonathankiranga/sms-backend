@@ -101,6 +101,7 @@ test('teacher identity and school membership are created by application code', a
       calls.push({ sql, params });
       if (sql.includes('SELECT DISTINCT staff_account_id')) return [[]];
       if (sql.includes('INSERT INTO staff_accounts')) return [{ insertId: 42 }];
+      if (sql.includes('FROM teacher_school_memberships')) return [[]];
       return [{ affectedRows: 1 }];
     }
   };
