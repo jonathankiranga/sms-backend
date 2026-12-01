@@ -535,9 +535,11 @@ router.post('/schools/setup', async (req, res) => {
   const year = parseInt(academic_year) || new Date().getFullYear();
 
   const conn = await req.db.getConnection();
+  let setupStage = 'begin transaction';
   try {
     await conn.beginTransaction();
 
+    setupStage = 'generate school ID';
     const schoolId = await generateUniqueId(conn, 'SCH', 'schools', 'school_id');
 
     // Sales representative is independent of the headteacher.
@@ -576,7 +578,9 @@ router.post('/schools/setup', async (req, res) => {
     );
 
     // Headteacher — global TCH + 6-digit sequence (fits CHAR(9))
+    setupStage = 'generate headteacher ID';
     const headId = await nextTeacherId(conn);
+    setupStage = 'insert headteacher';
     await conn.execute(
       'INSERT INTO teachers (teacher_id, full_name, phone, email, role, school_id) VALUES (?, ?, ?, ?, ?, ?)',
       [headId, headteacher_name, headteacher_phone, headteacher_email || null, 'head', schoolId]
@@ -594,6 +598,7 @@ router.post('/schools/setup', async (req, res) => {
     }
 
     const classRows = [];
+    setupStage = 'create classes';
     if (streamList.length > 0) {
       let rank = 0;
       for (const level of classLevels) {
@@ -618,13 +623,17 @@ router.post('/schools/setup', async (req, res) => {
 
     // Learning areas + KICD strands/sub-strands per level — use shared CBC seed module
     const { seedLearningAreas, seedStrands, seedTerms, seedRubric, seedExamSessions } = require('../lib/cbcSeedData');
+    setupStage = 'seed CBC learning areas';
     await seedLearningAreas(conn, schoolId);
+    setupStage = 'seed CBC strands';
     await seedStrands(conn, schoolId);
 
     // School terms
+    setupStage = 'create school terms';
     await seedTerms(conn, schoolId, year);
 
     // Rubric
+    setupStage = 'seed school rubric';
     await seedRubric(conn, schoolId);
 
     // Do not seed default fee amounts during ordinary school onboarding.
@@ -643,8 +652,10 @@ router.post('/schools/setup', async (req, res) => {
     }
 
     // Default exam sessions — CAT 1, CAT 2, End Term per class × term
+    setupStage = 'create exam sessions';
     await seedExamSessions(conn, schoolId, year, headId);
 
+    setupStage = 'commit school setup transaction';
     await conn.commit();
 
     res.json({
