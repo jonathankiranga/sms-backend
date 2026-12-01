@@ -145,3 +145,28 @@ test('teacher identity rejects email and phone resolving to different accounts',
     /belong to different staff identities/
   );
 });
+
+
+test('teacher identity refuses a duplicate role membership in the same school', async () => {
+  const db = {
+    async execute(sql, params) {
+      if (sql.includes('SELECT DISTINCT staff_account_id') && params[0] === 'email') return [[{ staff_account_id: 42 }]];
+      if (sql.includes('SELECT DISTINCT staff_account_id') && params[0] === 'phone') return [[]];
+      if (sql.includes('FROM teacher_school_memberships')) return [[{ membership_id: 5, teacher_id: 'TCH000100' }]];
+      return [{ affectedRows: 1 }];
+    }
+  };
+
+  await assert.rejects(
+    ensureStaffIdentity(db, {
+      teacher_id: 'TCH000200',
+      full_name: 'Jane Teacher',
+      phone: '',
+      email: 'jane@example.com',
+      school_id: 'SCH000123',
+      role: 'teacher',
+      active: 1
+    }),
+    /already has a membership in this school/
+  );
+});
