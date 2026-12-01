@@ -55,7 +55,7 @@ SELECT a.parent_account_id, a.canonical_parent_phone
 FROM parent_accounts a
 LEFT JOIN parent_profiles p
   ON p.parent_account_id = a.parent_account_id
- AND p.parent_phone = a.canonical_parent_phone
+ AND CAST(p.parent_phone AS BINARY) = CAST(a.canonical_parent_phone AS BINARY)
 WHERE p.parent_phone IS NULL;
 
 -- 8. Migration inventory totals for comparison with the pre-migration backup.
