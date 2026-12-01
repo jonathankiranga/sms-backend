@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizeEmail, normalizePhone, findSchoolMembership } = require('../lib/identity');
+const { normalizeEmail, normalizePhone, findSchoolMembership, ensureStaffIdentity } = require('../lib/identity');
 
 test('normalizes Kenyan phone numbers consistently', () => {
   assert.equal(normalizePhone('0712 345 678'), '254712345678');
@@ -91,4 +91,57 @@ test('phone and email supplied together must match the same staff record', async
   assert.equal(captured.params[2], '254712345678');
   assert.equal(captured.params[3], 'attacker@example.com');
   assert.ok(!captured.sql.includes(' OR '));
+});
+
+
+test('teacher identity and school membership are created by application code', async () => {
+  const calls = [];
+  const db = {
+    async execute(sql, params) {
+      calls.push({ sql, params });
+      if (sql.includes('SELECT DISTINCT staff_account_id')) return [[]];
+      if (sql.includes('INSERT INTO staff_accounts')) return [{ insertId: 42 }];
+      return [{ affectedRows: 1 }];
+    }
+  };
+
+  const accountId = await ensureStaffIdentity(db, {
+    teacher_id: 'TCH000123',
+    full_name: 'Jane Teacher',
+    phone: '0712345678',
+    email: 'JANE@example.com',
+    school_id: 'SCH000123',
+    role: 'teacher',
+    active: 1
+  });
+
+  assert.equal(accountId, 42);
+  assert.ok(calls.some(call => call.sql.includes('UPDATE teachers SET staff_account_id')));
+  assert.ok(calls.some(call => call.sql.includes('INSERT IGNORE INTO staff_account_contacts')));
+  const membership = calls.find(call => call.sql.includes('INSERT INTO teacher_school_memberships'));
+  assert.ok(membership);
+  assert.deepEqual(membership.params, [42, 'TCH000123', 'SCH000123', 'teacher', 'active']);
+});
+
+test('teacher identity rejects email and phone resolving to different accounts', async () => {
+  const db = {
+    async execute(sql, params) {
+      if (sql.includes('SELECT DISTINCT staff_account_id') && params[0] === 'email') return [[{ staff_account_id: 11 }]];
+      if (sql.includes('SELECT DISTINCT staff_account_id') && params[0] === 'phone') return [[{ staff_account_id: 12 }]];
+      throw new Error('Unexpected database write');
+    }
+  };
+
+  await assert.rejects(
+    ensureStaffIdentity(db, {
+      teacher_id: 'TCH000124',
+      full_name: 'Jane Teacher',
+      phone: '0712345678',
+      email: 'jane@example.com',
+      school_id: 'SCH000123',
+      role: 'teacher',
+      active: 1
+    }),
+    /belong to different staff identities/
+  );
 });
