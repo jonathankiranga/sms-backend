@@ -25,6 +25,7 @@ const bazarPayRoutes = require('./routes/bazarPay');
 const examSessionRoutes = require('./routes/examSessions');
 const reportsRoutes = require('./routes/reports');
 const salesRepRoutes = require('./routes/salesRep');
+const { syncTeacherIdentity } = require('./lib/identity');
 
 process.on('uncaughtException', (err) => {
   console.error('[CRASH-GUARD] uncaughtException:', err);
@@ -509,6 +510,7 @@ app.post('/api/seed-demo', async (req, res) => {
       (teacher_id, full_name, phone, email, role, school_id)
       VALUES ('TCHWX001', 'Jonathan Kiranga', '254712345678', 'jonathankiranga@gmail.com', 'head', ?)`,
       [DEMO_SCHOOL_ID]);
+    await syncTeacherIdentity(db, 'TCHWX001');
     log.push('✓ Headteacher: jonathankiranga@gmail.com');
 
     // Class teacher
@@ -516,6 +518,7 @@ app.post('/api/seed-demo', async (req, res) => {
       (teacher_id, full_name, phone, email, role, school_id)
       VALUES ('TCHWX002', 'Mary Wanjiku', '254722000001', 'mary.wanjiku@demo.com', 'teacher', ?)`,
       [DEMO_SCHOOL_ID]);
+    await syncTeacherIdentity(db, 'TCHWX002');
     log.push('✓ Teacher: Mary Wanjiku');
 
     // Classes
