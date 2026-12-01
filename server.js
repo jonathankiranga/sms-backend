@@ -119,7 +119,7 @@ const dbSslConfig = dbSslValue === 'true'
 let poolConfig;
 if (process.env.DATABASE_URL) {
   const databaseUrl = new URL(process.env.DATABASE_URL);
-  const databaseName = decodeURIComponent(databaseUrl.pathname.replace(/^\\/+/, ''));
+  const databaseName = decodeURIComponent(databaseUrl.pathname.replace(/^\/+/, ''));
   if (!databaseUrl.hostname || !databaseUrl.port || !databaseUrl.username ||
       !databaseUrl.password || !databaseName) {
     throw new Error('DATABASE_URL must include host, port, username, password, and database name.');
