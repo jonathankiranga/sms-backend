@@ -1110,7 +1110,7 @@ router.put('/teachers/:id', async (req, res) => {
       const [current] = await conn.execute('SELECT school_id FROM teachers WHERE teacher_id = ? LIMIT 1', [req.params.id]);
       if (!current.length) { await conn.rollback(); return res.status(404).json({ error: 'Teacher membership not found' }); }
       if (current[0].school_id !== school_id) {
-        await conn.rollback(); conn.release();
+        await conn.rollback();
         return res.status(400).json({ error: 'Do not move a teacher between schools. Create a separate membership in the destination school using POST /teachers with the same verified contact details.' });
       }
     }
