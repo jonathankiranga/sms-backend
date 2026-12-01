@@ -96,36 +96,47 @@ const otpLimiter = rateLimit({
 
 app.use(express.json());
 
-// Support both DATABASE_URL connection string and individual DB_* env vars
+// cPanel shared-hosting MySQL defaults. Keep host and credentials configurable:
+// cPanel commonly uses localhost:3306; SSL is opt-in unless the host requires it.
+const dbSslEnabled = String(process.env.DB_SSL || 'false').toLowerCase() === 'true';
+const dbSslConfig = dbSslEnabled
+  ? (process.env.DB_SSL_CA
+      ? { ca: process.env.DB_SSL_CA, minVersion: 'TLSv1.2' }
+      : { minVersion: 'TLSv1.2' })
+  : false;
+
+// Support both DATABASE_URL and individual DB_* environment variables.
 let poolConfig;
 if (process.env.DATABASE_URL) {
   const u = new URL(process.env.DATABASE_URL);
   poolConfig = {
     host: u.hostname,
-    port: parseInt(u.port) || 4000,
-    user: u.username,
-    password: u.password,
-    database: u.pathname.replace('/', ''),
-    ssl: { minVersion: 'TLSv1.2' },
+    port: Number.parseInt(u.port, 10) || 3306,
+    user: decodeURIComponent(u.username),
+    password: decodeURIComponent(u.password),
+    database: decodeURIComponent(u.pathname.replace(/^\\/+/, '')),
+    ssl: dbSslConfig,
     waitForConnections: true,
     connectionLimit: 5,
-    queueLimit: 0
+    queueLimit: 0,
+    connectTimeout: 10000,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 0
   };
 } else {
   poolConfig = {
     host: process.env.DB_HOST,
-    port: parseInt(process.env.DB_PORT || '4000'),
+    port: Number.parseInt(process.env.DB_PORT || '3306', 10),
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
     database: process.env.DB_NAME,
-    ssl: process.env.DB_SSL === 'false' ? false : (
-      process.env.DB_SSL_CA
-        ? { ca: process.env.DB_SSL_CA }
-        : { minVersion: 'TLSv1.2' }
-    ),
+    ssl: dbSslConfig,
     waitForConnections: true,
     connectionLimit: 5,
-    queueLimit: 0
+    queueLimit: 0,
+    connectTimeout: 10000,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 0
   };
 }
 const pool = mysql.createPool(poolConfig);
@@ -246,7 +257,7 @@ async function runMigrationsIfNeeded() {
       await conn.query('ALTER TABLE migrations_history ADD COLUMN details VARCHAR(500) NULL');
     }
 
-    const baseFile = 'tidb_full_schema.sql';
+    const baseFile = 'mysql_full_schema.sql';
     const basePath = path.join(dir, baseFile);
     const baseSql = await fs.readFile(basePath, 'utf8');
     const expectedTables = [...baseSql.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\x60]?([a-zA-Z0-9_]+)/gi)]
@@ -812,7 +823,7 @@ async function startServer() {
   await runMigrationsIfNeeded();
   app.listen(PORT, () => {
     console.log(`SMS Backend running on port ${PORT}`);
-    console.log(`DB: ${process.env.DB_HOST}:${process.env.DB_PORT}/${process.env.DB_NAME}`);
+    console.log(`DB: ${poolConfig.host}:${poolConfig.port}/${poolConfig.database}`);
   });
 }
 startServer().catch(error => {
