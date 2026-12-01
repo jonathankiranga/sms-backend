@@ -8,6 +8,7 @@
  */
 const mysql = require('mysql2/promise');
 require('dotenv').config();
+const { syncTeacherIdentity } = require('../lib/identity');
 
 const DEMO_SCHOOL_ID = 'DEM000001';
 const DEMO_YEAR = 2026;
@@ -51,6 +52,7 @@ async function main() {
     (teacher_id, full_name, phone, email, role, school_id)
     VALUES ('TCHWX001', 'Jonathan Kiranga', '254712345678', 'jonathankiranga@gmail.com', 'head', ?)`,
     [DEMO_SCHOOL_ID]);
+  await syncTeacherIdentity(conn, 'TCHWX001');
   console.log('✓ Headteacher created — login with jonathankiranga@gmail.com');
 
   // ── TEACHER ──────────────────────────────────────────────────
@@ -58,6 +60,7 @@ async function main() {
     (teacher_id, full_name, phone, email, role, school_id)
     VALUES ('TCHWX002', 'Mary Wanjiku', '254722000001', 'mary.wanjiku@demo.com', 'teacher', ?)`,
     [DEMO_SCHOOL_ID]);
+  await syncTeacherIdentity(conn, 'TCHWX002');
   console.log('✓ Class teacher created');
 
   // ── CLASSES ──────────────────────────────────────────────────
