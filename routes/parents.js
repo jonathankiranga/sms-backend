@@ -15,6 +15,56 @@ function normalizePhone(raw) {
   return p;
 }
 
+router.post('/schools-for-login', wrap(async (req, res) => {
+  const normPhone = req.body.phone ? normalizePhone(req.body.phone) : '';
+  const email = req.body.email ? String(req.body.email).trim().toLowerCase() : '';
+  if (!normPhone && !email) return res.status(400).json({ error: 'Phone number or email required' });
+
+  const conditions = [];
+  const params = [];
+  if (normPhone) { conditions.push("(contact_type = 'phone' AND contact_value = ?)"); params.push(normPhone); }
+  if (email) { conditions.push("(contact_type = 'email' AND contact_value = ?)"); params.push(email); }
+  const [matches] = await req.db.execute(
+    `SELECT DISTINCT a.parent_account_id
+     FROM parent_account_contacts c
+     JOIN parent_accounts a ON a.parent_account_id = c.parent_account_id
+     WHERE ${conditions.join(' OR ')}
+     UNION
+     SELECT DISTINCT a.parent_account_id
+     FROM parent_profiles p
+     JOIN parent_accounts a ON a.parent_account_id = p.parent_account_id
+     WHERE ? <> '' AND
+       CASE
+         WHEN CHAR_LENGTH(REPLACE(REPLACE(REPLACE(TRIM(p.parent_phone), ' ', ''), '-', ''), '+', '')) = 10
+              AND LEFT(REPLACE(REPLACE(REPLACE(TRIM(p.parent_phone), ' ', ''), '-', ''), '+', ''), 1) = '0'
+           THEN CONCAT('254', SUBSTRING(REPLACE(REPLACE(REPLACE(TRIM(p.parent_phone), ' ', ''), '-', ''), '+', ''), 2))
+         WHEN CHAR_LENGTH(REPLACE(REPLACE(REPLACE(TRIM(p.parent_phone), ' ', ''), '-', ''), '+', '')) = 9
+              AND LEFT(REPLACE(REPLACE(REPLACE(TRIM(p.parent_phone), ' ', ''), '-', ''), '+', ''), 1) IN ('7', '1')
+           THEN CONCAT('254', REPLACE(REPLACE(REPLACE(TRIM(p.parent_phone), ' ', ''), '-', ''), '+', ''))
+         ELSE REPLACE(REPLACE(REPLACE(TRIM(p.parent_phone), ' ', ''), '-', ''), '+', '')
+       END = ?`,
+    [...params, normPhone, normPhone]
+  );
+  if (!matches.length) {
+    return res.status(404).json({ error: 'This contact is not registered with a parent account. Ask the school to register or link your contact details.' });
+  }
+  if (matches.length > 1 && normPhone && email) {
+    return res.status(409).json({ error: 'Your email and telephone number are associated with different parent accounts. Search using the email or phone alone.' });
+  }
+  const accountIds = [...new Set(matches.map(row => Number(row.parent_account_id)))];
+  const placeholders = accountIds.map(() => '?').join(',');
+  const [schools] = await req.db.execute(
+    `SELECT DISTINCT s.school_id, s.school_name, s.region
+     FROM parent_student_relationships r
+     JOIN schools s ON s.school_id = r.school_id
+     WHERE r.status = 'active'
+       AND r.parent_account_id IN (${placeholders})
+     ORDER BY s.school_name`,
+    accountIds
+  );
+  res.json({ schools });
+}));
+
 router.post('/request-otp', wrap(async (req, res) => {
   const normPhone = req.body.phone ? normalizePhone(req.body.phone) : '';
   const email = req.body.email ? String(req.body.email).trim().toLowerCase() : '';
@@ -66,7 +116,6 @@ router.post('/request-otp', wrap(async (req, res) => {
      FROM parent_student_relationships r
      JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
      WHERE r.school_id = ? AND r.status = 'active'
-       AND s.enrollment_status = 'Active'
        AND r.parent_account_id IN (${placeholders})`,
     [schoolId, ...accountIds]
   );
