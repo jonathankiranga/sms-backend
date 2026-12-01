@@ -114,7 +114,7 @@ if (process.env.DATABASE_URL) {
     port: Number.parseInt(u.port, 10) || 3306,
     user: decodeURIComponent(u.username),
     password: decodeURIComponent(u.password),
-    database: decodeURIComponent(u.pathname.replace(/^\\/+/, '')),
+    database: decodeURIComponent(u.pathname.replace(/^\/+/, '')),
     ssl: dbSslConfig,
     waitForConnections: true,
     connectionLimit: 5,
