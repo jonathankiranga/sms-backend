@@ -660,7 +660,25 @@ router.post('/schools/setup', async (req, res) => {
     });
   } catch (err) {
     await conn.rollback();
-    console.error('[SCHOOL SETUP]', err.message);
+    let dbDiagnostics = null;
+    try {
+      const [schemaRows] = await conn.query(
+        "SELECT DATABASE() AS database_name, DEFAULT_CHARACTER_SET_NAME AS default_character_set, DEFAULT_COLLATION_NAME AS default_collation FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = DATABASE()"
+      );
+      const [triggerRows] = await conn.query(
+        "SELECT TRIGGER_NAME, EVENT_MANIPULATION FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE = 'teachers'"
+      );
+      dbDiagnostics = { schema: schemaRows[0] || null, teacher_triggers: triggerRows };
+    } catch (diagnosticError) {
+      dbDiagnostics = { diagnostic_error: diagnosticError.message };
+    }
+    console.error('[SCHOOL SETUP]', {
+      message: err.message,
+      code: err.code || null,
+      sql: err.sql || null,
+      database: dbDiagnostics,
+      stack: err.stack || null
+    });
     res.status(500).json({ error: err.message });
   } finally {
     conn.release();
