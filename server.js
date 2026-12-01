@@ -444,33 +444,19 @@ async function runMigrationsIfNeeded() {
       throw new Error('Teacher trigger removal blocked: ' + identityGaps[0].n + ' teacher record(s) are missing a matching staff identity or school membership. Reconcile these records before retrying.');
     }
 
+    // Database triggers have been removed and are not part of the runtime
+    // schema contract. Teacher identity synchronization is handled by
+    // lib/identity.js; do not inspect information_schema.TRIGGERS or execute
+    // trigger-removal migration SQL during startup.
     const teacherIdentityMigration = '20261201_move_teacher_identity_to_application.sql';
     const [teacherIdentityDone] = await conn.query(
       'SELECT name FROM migrations_history WHERE name=?',
       [teacherIdentityMigration]
     );
-    const teacherIdentityPath = path.join(dir, teacherIdentityMigration);
-    const [legacyTeacherTriggers] = await conn.query(
-      "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN ('trg_teacher_before_insert','trg_teacher_after_insert','trg_teacher_after_update')"
-    );
-    if (legacyTeacherTriggers.length) {
-      console.log('[MIGRATION] Removing legacy teacher triggers after application identity verification.');
-      const count = await executeSqlFile(conn, teacherIdentityPath);
-      if (teacherIdentityDone.length) {
-        await conn.query(
-          'UPDATE migrations_history SET details=? WHERE name=?',
-          [count + ' SQL statements re-applied after teacher identity coverage validation', teacherIdentityMigration]
-        );
-      } else {
-        await conn.query(
-          'INSERT INTO migrations_history (name,details) VALUES (?,?)',
-          [teacherIdentityMigration, count + ' SQL statements executed after teacher identity coverage validation']
-        );
-      }
-    } else if (!teacherIdentityDone.length) {
+    if (!teacherIdentityDone.length) {
       await conn.query(
         'INSERT INTO migrations_history (name,details) VALUES (?,?)',
-        [teacherIdentityMigration, 'Legacy teacher triggers were already absent; application identity coverage validated']
+        [teacherIdentityMigration, 'Database triggers are not used; teacher identity synchronization is application-managed']
       );
     }
 
