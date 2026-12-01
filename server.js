@@ -37,47 +37,50 @@ process.on('unhandledRejection', (reason, promise) => {
 });
 
 const app = express();
-const defaultOrigins = 'https://teacher-frontend.vercel.app,https://parent-frontend.vercel.app,https://headteacher-frontend.vercel.app,https://admin.smarternowapps.co.ke,https://bazar.smarternowapps.co.ke,https://teacher.smarternowapps.co.ke,https://principle.smarternowapps.co.ke,https://parent.smarternowapps.co.ke,https://sales.smarternowapps.co.ke,http://localhost:5173,http://localhost:3000';
-// CORS_ALLOWED_ORIGINS is the canonical production setting; retain CORS_ORIGIN for compatibility.
-const configuredOrigins = (process.env.CORS_ALLOWED_ORIGINS || process.env.CORS_ORIGIN || '').split(',').map(o => o.trim()).filter(Boolean);
-const allowedOrigins = [...new Set([...configuredOrigins, ...defaultOrigins.split(',')])];
+const defaultOrigins = [
+  'https://admin.smarternowapps.co.ke',
+  'https://bazar.smarternowapps.co.ke',
+  'https://teacher.smarternowapps.co.ke',
+  'https://principle.smarternowapps.co.ke',
+  'https://parent.smarternowapps.co.ke',
+  'https://sales.smarternowapps.co.ke',
+  'https://headteacher.smarternowapps.co.ke',
+  'https://portal.smarternowapps.co.ke',
+  'https://teacher-frontend.vercel.app',
+  'https://parent-frontend.vercel.app',
+  'https://headteacher-frontend.vercel.app',
+  'http://localhost:5173',
+  'http://localhost:3000'
+];
+
+// CORS_ALLOWED_ORIGINS is canonical; CORS_ORIGIN remains a compatibility fallback.
+const configuredOrigins = (process.env.CORS_ALLOWED_ORIGINS || process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map(origin => origin.trim())
+  .filter(Boolean);
+const allowedOrigins = [...new Set([...configuredOrigins, ...defaultOrigins])];
 
 function isAllowedOrigin(origin) {
+  if (!origin) return true; // Non-browser requests have no Origin header.
   return allowedOrigins.includes(origin) ||
     /^https:\/\/.*jonathankirangas-projects\.vercel\.app$/.test(origin) ||
     /^https:\/\/.*\.vercel\.app$/.test(origin);
 }
 
-// Handle browser preflight requests before any other middleware or route.
-// This explicitly returns the CORS headers required for the admin OTP POST.
-app.use((req, res, next) => {
-  if (req.method !== 'OPTIONS') return next();
+const corsOptions = {
+  origin: (origin, callback) => {
+    if (isAllowedOrigin(origin)) return callback(null, true);
+    return callback(new Error(`Origin ${origin} not allowed by CORS`));
+  },
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+  credentials: false,
+  maxAge: 600
+};
 
-  const origin = req.headers.origin;
-  if (!origin || !isAllowedOrigin(origin)) {
-    return res.status(403).json({ error: 'Origin not allowed by CORS' });
-  }
-
-  const requestedHeaders = (req.headers['access-control-request-headers'] || '')
-    .split(',')
-    .map(header => header.trim().toLowerCase())
-    .filter(Boolean);
-  const permittedHeaders = new Set(['content-type', 'authorization', 'x-requested-with']);
-  if (requestedHeaders.some(header => !permittedHeaders.has(header))) {
-    return res.status(400).json({ error: 'Requested CORS header is not permitted' });
-  }
-
-  res.setHeader('Access-Control-Allow-Origin', origin);
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, PUT, PATCH, OPTIONS');
-  if (requestedHeaders.length) {
-    res.setHeader('Access-Control-Allow-Headers', requestedHeaders.join(', '));
-  }
-  res.setHeader('Access-Control-Max-Age', '600');
-  res.vary('Origin');
-  res.vary('Access-Control-Request-Method');
-  res.vary('Access-Control-Request-Headers');
-  return res.status(204).end();
-});
+// CORS must run before Helmet, rate limiting, body parsing, and application routes.
+// The cors package automatically answers OPTIONS preflight requests with 204.
+app.use(cors(corsOptions));
 
 app.use(helmet({
   contentSecurityPolicy: false  // CSP handled by frontend, not the API server
@@ -90,14 +93,6 @@ const otpLimiter = rateLimit({
   message: { error: 'Too many OTP requests. Try again in 15 minutes.' }
 });
 
-app.use(cors({
-  origin: (origin, callback) => {
-    if (!origin) return callback(null, true); // allow non-browser requests
-    if (isAllowedOrigin(origin)) return callback(null, true);
-    callback(new Error(`Origin ${origin} not allowed by CORS`));
-  },
-  methods: ['GET', 'POST', 'DELETE', 'PUT', 'PATCH']
-}));
 app.use(express.json());
 
 // Support both DATABASE_URL connection string and individual DB_* env vars
