@@ -38,50 +38,25 @@ process.on('unhandledRejection', (reason, promise) => {
 });
 
 const app = express();
-const defaultOrigins = [
-  'https://admin.smarternowapps.co.ke',
-  'https://bazar.smarternowapps.co.ke',
-  'https://teacher.smarternowapps.co.ke',
-  'https://principle.smarternowapps.co.ke',
-  'https://parent.smarternowapps.co.ke',
-  'https://sales.smarternowapps.co.ke',
-  'https://headteacher.smarternowapps.co.ke',
-  'https://portal.smarternowapps.co.ke',
-  'https://teacher-frontend.vercel.app',
-  'https://parent-frontend.vercel.app',
-  'https://headteacher-frontend.vercel.app',
-  'http://localhost:5173',
-  'http://localhost:3000'
-];
 
-// CORS_ALLOWED_ORIGINS is canonical; CORS_ORIGIN remains a compatibility fallback.
-const configuredOrigins = (process.env.CORS_ALLOWED_ORIGINS || process.env.CORS_ORIGIN || '')
-  .split(',')
-  .map(origin => origin.trim())
-  .filter(Boolean);
-const allowedOrigins = [...new Set([...configuredOrigins, ...defaultOrigins])];
+// This is a public HTTP API consumed by browser frontends on multiple domains.
+// Allow cross-origin requests from any origin. Credentials are deliberately
+// disabled; authenticated requests must use the Bearer token in Authorization.
+// A wildcard origin also avoids failures when a frontend domain changes.
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    req.headers['access-control-request-headers'] ||
+      'Origin, X-Requested-With, Content-Type, Accept, Authorization'
+  );
+  res.setHeader('Access-Control-Max-Age', '86400');
 
-function isAllowedOrigin(origin) {
-  if (!origin) return true; // Non-browser requests have no Origin header.
-  return allowedOrigins.includes(origin) ||
-    /^https:\/\/.*jonathankirangas-projects\.vercel\.app$/.test(origin) ||
-    /^https:\/\/.*\.vercel\.app$/.test(origin);
-}
-
-const corsOptions = {
-  origin: (origin, callback) => {
-    if (isAllowedOrigin(origin)) return callback(null, true);
-    return callback(new Error(`Origin ${origin} not allowed by CORS`));
-  },
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
-  credentials: false,
-  maxAge: 600
-};
-
-// CORS must run before Helmet, rate limiting, body parsing, and application routes.
-// The cors package automatically answers OPTIONS preflight requests with 204.
-app.use(cors(corsOptions));
+  // Complete browser preflight requests here, before auth, rate limits or routes.
+  if (req.method === 'OPTIONS') return res.status(204).end();
+  next();
+});
 
 app.use(helmet({
   contentSecurityPolicy: false  // CSP handled by frontend, not the API server
