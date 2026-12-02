@@ -162,9 +162,10 @@ if (!Number.isInteger(poolConfig.connectionLimit) || poolConfig.connectionLimit 
 }
 const pool = mysql.createPool(poolConfig);
 
-// Database migrations complete before the HTTP listener starts.
-// Set RUN_MIGRATIONS=false only when intentionally disabling migrations.
-// Production deployments must explicitly permit schema changes.
+// Automatic migrations are opt-in. Normal API startup must not mutate the
+// production database or be blocked by an unfinished migration.
+// Set RUN_MIGRATIONS=true only when deliberately applying reviewed migrations.
+// Production deployments additionally require MIGRATE_ALLOW_PROD=true.
 function splitSqlStatements(source) {
   const statements = [];
   let delimiter = ';', buffer = '', quote = null, lineComment = false, blockComment = false;
@@ -217,8 +218,7 @@ async function executeSqlFile(connection, filePath) {
       error.message = 'SQL statement ' + (i + 1) + '/' + statements.length + ' failed: ' + error.message;
       error.sqlFile = filePath;
       throw error;
-    }
-  }
+    }  }
   return statements.length;
 }
 
@@ -256,8 +256,8 @@ async function runSqlChecks(connection, filePath, finalStatementIsInventory) {
 }
 
 async function runMigrationsIfNeeded() {
-  if ((process.env.RUN_MIGRATIONS || 'true').toLowerCase() === 'false') {
-    console.log('[MIGRATION] Automatic migrations explicitly disabled.');
+  if ((process.env.RUN_MIGRATIONS || 'false').toLowerCase() !== 'true') {
+    console.log('[MIGRATION] Automatic migrations are disabled; API startup will continue without schema changes.');
     return;
   }
   if (process.env.NODE_ENV === 'production' && (process.env.MIGRATE_ALLOW_PROD || '').toLowerCase() !== 'true') {
@@ -437,8 +437,7 @@ async function runMigrationsIfNeeded() {
         console.log('[MIGRATION] Existing identity schema validated and history reconciled.');
       } else if (existingIdentityTables !== 0) {
         throw new Error(
-          'Identity migration is genuinely incomplete (' +
-          existingIdentityTables + '/6 required tables). No migration SQL was replayed. Complete or repair the missing identity tables before restarting.'
+          'Identity migration is genuinely incomplete (' +          existingIdentityTables + '/6 required tables). No migration SQL was replayed. Complete or repair the missing identity tables before restarting.'
         );
       } else {
         const [teacherCount] = await conn.query('SELECT COUNT(*) AS n FROM teachers');
@@ -501,7 +500,7 @@ async function runMigrationsIfNeeded() {
   }
 }
 
-// The HTTP listener is started only after this migration routine succeeds.
+// The HTTP listener starts normally; migrations are skipped unless explicitly enabled.
 
 app.use((req, res, next) => {
   req.db = pool;
@@ -697,8 +696,7 @@ app.post('/api/seed-demo', async (req, res) => {
         const outOfFirst = 100 - outOfEach * (subIds.length - 1);
         for (let rank = 0; rank < students.length; rank++) {
           const [studentId] = students[rank];
-          const basePct = pctByRank(rank);
-          subIds.forEach((subId, i) => {
+          const basePct = pctByRank(rank);          subIds.forEach((subId, i) => {
             const outOf = i === 0 ? outOfFirst : outOfEach;
             const scored = Math.min(Math.round(outOf * basePct), outOf);
             const pct = outOf > 0 ? scored / outOf : 0;
