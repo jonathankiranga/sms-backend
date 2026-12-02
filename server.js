@@ -218,7 +218,8 @@ async function executeSqlFile(connection, filePath) {
       error.message = 'SQL statement ' + (i + 1) + '/' + statements.length + ' failed: ' + error.message;
       error.sqlFile = filePath;
       throw error;
-    }  }
+    }
+  }
   return statements.length;
 }
 
@@ -437,7 +438,8 @@ async function runMigrationsIfNeeded() {
         console.log('[MIGRATION] Existing identity schema validated and history reconciled.');
       } else if (existingIdentityTables !== 0) {
         throw new Error(
-          'Identity migration is genuinely incomplete (' +          existingIdentityTables + '/6 required tables). No migration SQL was replayed. Complete or repair the missing identity tables before restarting.'
+          'Identity migration is genuinely incomplete (' +
+          existingIdentityTables + '/6 required tables). No migration SQL was replayed. Complete or repair the missing identity tables before restarting.'
         );
       } else {
         const [teacherCount] = await conn.query('SELECT COUNT(*) AS n FROM teachers');
@@ -696,7 +698,8 @@ app.post('/api/seed-demo', async (req, res) => {
         const outOfFirst = 100 - outOfEach * (subIds.length - 1);
         for (let rank = 0; rank < students.length; rank++) {
           const [studentId] = students[rank];
-          const basePct = pctByRank(rank);          subIds.forEach((subId, i) => {
+          const basePct = pctByRank(rank);
+          subIds.forEach((subId, i) => {
             const outOf = i === 0 ? outOfFirst : outOfEach;
             const scored = Math.min(Math.round(outOf * basePct), outOf);
             const pct = outOf > 0 ? scored / outOf : 0;
