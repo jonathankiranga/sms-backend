@@ -150,8 +150,12 @@ router.post('/select-school', wrap(async (req, res) => {
   if (!sessions.length) return res.status(401).json({ error: 'Your verification session has expired. Request a new OTP.' });
 
   const memberships = await findStaffMembershipsByContact(req.db, sessions[0]);
-  const membership = memberships.find(row => String(row.school_id) === schoolId);
-  if (!membership) return res.status(403).json({ error: 'This school is not linked to the verified account' });
+  const schoolMemberships = memberships.filter(row => String(row.school_id) === schoolId);
+  if (!schoolMemberships.length) return res.status(403).json({ error: 'This school is not linked to the verified account' });
+  if (schoolMemberships.length > 1) {
+    return res.status(409).json({ error: 'More than one active staff record uses this email in the selected school. Ask the school administrator to reconcile the staff records.' });
+  }
+  const membership = schoolMemberships[0];
 
   await req.db.execute(
     'UPDATE otp_sessions SET teacher_id = ?, school_id = ?, login_role = ?, expires_at = DATE_ADD(NOW(), INTERVAL 4 HOUR) WHERE session_id = ? AND verified = TRUE',
