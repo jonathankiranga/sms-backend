@@ -172,6 +172,16 @@ async function sendTermsAcceptanceEmail({ db, to, cc, subject, html, text, produ
   });
 }
 
+async function sendEmailTemplateTest(db, key, to) {
+  const samples = {
+    otp_verification: { otp_code: '123456' },
+    terms_acceptance: { product_name: 'Education APP', terms_version: 'test', terms_html: '<p>Sample accepted terms document.</p>', terms_text: 'Sample accepted terms document.' },
+    point_of_contact: { contact_name: 'Sample Contact', school_name: 'Sample School', school_id: 'SCH-TEST', headteacher_name: 'Sample Head Teacher', headteacher_email: 'headteacher@example.com', headteacher_portal_url: process.env.HEADTEACHER_PORTAL_URL || 'https://headteacher.smarternowapps.co.ke/' }
+  };
+  if (!samples[key]) throw new Error('Unknown email template');
+  return sendConfiguredEmail({ db, key, to, values: samples[key] });
+}
+
 async function sendPointOfContactEmail(db, details) {
   return sendConfiguredEmail({
     db, key: 'point_of_contact', to: details.contact_email,
@@ -270,5 +280,5 @@ module.exports = {
   sendAbsenceAlert, sendOtp, sendTemplate, sendSms, sendEmailOtp,
   sendAssessmentAlert, sendFeeReminder,
   sendConsecutiveAbsenceAlert, sendBroadcast, sendTermsAcceptanceEmail, sendPointOfContactEmail,
-  EMAIL_TEMPLATE_DEFAULTS, getEmailTemplate
+  EMAIL_TEMPLATE_DEFAULTS, getEmailTemplate, sendEmailTemplateTest
 };
