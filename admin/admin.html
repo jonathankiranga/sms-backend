@@ -1120,7 +1120,7 @@ function loadEmailTemplateFields() {
   var placeholders = {
     otp_verification: '{{otp_code}}',
     terms_acceptance: '{{product_name}}, {{terms_version}}, {{terms_html}}, {{terms_text}}',
-    point_of_contact: '{{contact_name}}, {{school_name}}, {{school_id}}, {{headteacher_name}}, {{headteacher_email}}, {{headteacher_portal_url}}'
+    point_of_contact: '{{contact_name}}, {{school_name}}, {{school_id}}, {{headteacher_name}}, {{headteacher_email}}, {{admin_portal_url}}, {{headteacher_portal_url}}, {{teacher_portal_url}}, {{parent_portal_url}}, {{school_portal_url}}'
   };
   document.getElementById('email-template-placeholders').textContent = placeholders[activeEmailTemplateKey] || 'No placeholders';
   previewEmailTemplate();
@@ -1139,7 +1139,11 @@ function previewEmailTemplate() {
     '{{school_id}}': 'SCH-TEST',
     '{{headteacher_name}}': 'Sample Head Teacher',
     '{{headteacher_email}}': 'headteacher@example.com',
-    '{{headteacher_portal_url}}': 'https://headteacher.smarternowapps.co.ke/'
+    '{{admin_portal_url}}': 'https://admin.smarternowapps.co.ke/',
+    '{{headteacher_portal_url}}': 'https://headteacher.smarternowapps.co.ke/',
+    '{{teacher_portal_url}}': 'https://teacher.smarternowapps.co.ke/',
+    '{{parent_portal_url}}': 'https://parent.smarternowapps.co.ke/',
+    '{{school_portal_url}}': 'https://portal.smarternowapps.co.ke/'
   };
   Object.keys(samples).forEach(function(token) {
     html = html.split(token).join(samples[token]);
