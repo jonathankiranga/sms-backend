@@ -138,7 +138,7 @@ function renderText(replacements) {
   out += `Headteacher Terms & Conditions — v${TERMS.version}\n`;
   out += `Effective ${TERMS.effective_date}\n\n`;
   out += `This agreement is between the school (by its Headteacher) and ${TERMS.company_name}.\n`;
-  out += `A parent subscription charge of KSh 100 per child per term applies to the Parent Subscription programme.\n`;
+  out += `A parent subscription charge of KSh 200 per child per term applies to the Parent Subscription programme.\n`;
   out += `Exit from this agreement requires not less than 90 days' notice.\n\n`;
   for (const s of TERMS.sections) {
     out += `${s.heading}\n`;
@@ -174,7 +174,7 @@ function renderHtml(replacements) {
         ${replacements.ACCEPTED_AT || ''}.
       </p>
       <div style="background:#F3E7FA;border-left:3px solid #7B4F9B;padding:10px 14px;margin:0 0 18px;font-size:12px;color:#5C3D76;line-height:1.6;">
-        <strong>Summary:</strong> The service is free to schools. Parents subscribe at KSh 100
+        <strong>Summary:</strong> The service is free to schools. Parents subscribe at KSh 200
         per child per term via M-Pesa (mandatory parent subscription). Exiting this agreement
         requires at least 90 days' notice. Your data is yours; you can export it anytime.
       </div>
