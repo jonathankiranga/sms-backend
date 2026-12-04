@@ -93,7 +93,7 @@ router.post('/request-otp', wrap(async (req, res) => {
     const messaging = require('../services/messaging');
     if (email) {
       if (!messaging.sendEmailOtp) throw new Error('Email OTP delivery is not configured');
-      await messaging.sendEmailOtp(email, code);
+      await messaging.sendEmailOtp(email, code, req.db);
     } else {
       await messaging.sendOtp(normPhone, code);
     }
