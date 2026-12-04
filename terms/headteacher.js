@@ -205,4 +205,23 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-module.exports = { TERMS, renderText, renderHtml };
+// Build the exact acceptance-email content used by both live delivery and Admin test emails.
+function buildAcceptanceEmail({ headteacherName, schoolName, acceptedAt } = {}) {
+  const replacements = {
+    PRODUCT: TERMS.product_name,
+    COMPANY: TERMS.company_name,
+    ENV: TERMS.environment,
+    SUPPORT_EMAIL: TERMS.support_email,
+    HEADTEACHER_NAME: headteacherName || 'School Head',
+    SCHOOL_NAME: schoolName || 'your school',
+    ACCEPTED_AT: acceptedAt || new Date().toLocaleString('en-GB', { dateStyle: 'long', timeStyle: 'short' })
+  };
+
+  return {
+    replacements,
+    html: renderHtml(replacements),
+    text: renderText(replacements)
+  };
+}
+
+module.exports = { TERMS, renderText, renderHtml, buildAcceptanceEmail };
