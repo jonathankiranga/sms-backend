@@ -1420,7 +1420,7 @@ router.delete('/email-templates/:key', async (req, res) => {
   const key = req.params.key;
   if (!messaging.EMAIL_TEMPLATE_DEFAULTS[key]) return res.status(404).json({ error: 'Email template not found' });
   try {
-    await req.db.execute('DELETE FROM app_settings WHERE setting_key LIKE ?', ['email_template_' + key + '_%']);
+    await req.db.execute('DELETE FROM app_settings WHERE setting_key IN (?, ?, ?)', ['email_template_' + key + '_subject', 'email_template_' + key + '_html', 'email_template_' + key + '_text']);
     res.json({ reset: true, key });
   } catch (err) {
     res.status(500).json({ error: err.message });
