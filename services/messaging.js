@@ -173,17 +173,40 @@ async function sendTermsAcceptanceEmail({ db, to, cc, subject, html, text, produ
 }
 
 async function sendEmailTemplateTest(db, key, to) {
-  const samples = {
-    otp_verification: { otp_code: '123456' },
-    terms_acceptance: { product_name: 'Education APP', terms_version: 'test', terms_html: '<p>Sample accepted terms document.</p>', terms_text: 'Sample accepted terms document.' },
-    point_of_contact: { contact_name: 'Sample Contact', school_name: 'Sample School', school_id: 'SCH-TEST', headteacher_name: 'Sample Head Teacher', headteacher_email: 'headteacher@example.com',
+  let values;
+  if (key === 'terms_acceptance') {
+    // Use the same canonical terms document renderer as the live acceptance workflow.
+    const { TERMS, buildAcceptanceEmail } = require('../terms/headteacher');
+    const acceptedAt = new Date().toLocaleString('en-GB', { dateStyle: 'long', timeStyle: 'short' });
+    const rendered = buildAcceptanceEmail({
+      headteacherName: 'Sample Head Teacher',
+      schoolName: 'Sample School',
+      acceptedAt
+    });
+    values = {
+      product_name: TERMS.product_name,
+      terms_version: TERMS.version,
+      terms_html: rendered.html,
+      terms_text: rendered.text
+    };
+  } else if (key === 'otp_verification') {
+    values = { otp_code: '123456' };
+  } else if (key === 'point_of_contact') {
+    values = {
+      contact_name: 'Sample Contact',
+      school_name: 'Sample School',
+      school_id: 'SCH-TEST',
+      headteacher_name: 'Sample Head Teacher',
+      headteacher_email: 'headteacher@example.com',
       headteacher_portal_url: process.env.HEADTEACHER_PORTAL_URL || 'https://headteacher.smarternowapps.co.ke/',
       teacher_portal_url: process.env.TEACHER_PORTAL_URL || 'https://teacher.smarternowapps.co.ke/',
       parent_portal_url: process.env.PARENT_PORTAL_URL || 'https://parent.smarternowapps.co.ke/',
-      school_portal_url: process.env.SCHOOL_PORTAL_URL || 'https://portal.smarternowapps.co.ke/' }
-  };
-  if (!samples[key]) throw new Error('Unknown email template');
-  return sendConfiguredEmail({ db, key, to, values: samples[key] });
+      school_portal_url: process.env.SCHOOL_PORTAL_URL || 'https://portal.smarternowapps.co.ke/'
+    };
+  } else {
+    throw new Error('Unknown email template');
+  }
+  return sendConfiguredEmail({ db, key, to, values });
 }
 
 async function sendPointOfContactEmail(db, details) {
