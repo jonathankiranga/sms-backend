@@ -135,8 +135,21 @@ async function sendConfiguredEmail({ db, key, to, cc, values, fallbackSubject, f
   const from = process.env.EMAIL_FROM || 'cbcSchool App <noreply@smarternowapps.co.ke>';
   const template = await getEmailTemplate(db, key);
   const subject = applyEmailTokens(template.subject || fallbackSubject || '', values || {}, false);
-  const html = applyEmailTokens(template.html || fallbackHtml || '', values || {}, true);
-  const text = applyEmailTokens(template.text || fallbackText || '', values || {}, false);
+  let html = applyEmailTokens(template.html || fallbackHtml || '', values || {}, true);
+  let text = applyEmailTokens(template.text || fallbackText || '', values || {}, false);
+
+  // Enforce the canonical school portal hosts even when an older editable
+  // Point of Contact template in app_settings contains hard-coded legacy URLs.
+  if (key === 'point_of_contact') {
+    const replacements = [
+      [/(?:https?:\\/\\/)?headteacher\\.smarternowapps\\.co\\.ke\\/?/gi, 'https://principle.smarternowapps.co.ke/'],
+      [/(?:https?:\\/\\/)?portal\\.smarternowapps\\.co\\.ke\\/?/gi, 'https://bazar.smarternowapps.co.ke/']
+    ];
+    for (const [pattern, url] of replacements) {
+      html = html.replace(pattern, url);
+      text = text.replace(pattern, url);
+    }
+  }
 
   if (!apiKey) {
     console.log('[EMAIL][DEV] To', to, 'CC', cc || '(none)', '| Subject:', subject);
