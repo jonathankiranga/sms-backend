@@ -778,10 +778,15 @@ function renderSales() {
 }
 
 
+var showArchivedTeachers = false;
+
 function renderTeachers() {
   var el = document.getElementById('content');
   el.innerHTML = '<div style="text-align:center;padding:40px">Loading...</div>';
-  Promise.all([api('/teachers'), api('/schools')]).then(function(results) {
+  Promise.all([
+    api('/teachers' + (showArchivedTeachers ? '?include_archived=1' : '')),
+    api('/schools')
+  ]).then(function(results) {
     teachersData = results[0].teachers || [];
     schoolsData = results[1].schools || [];
     renderTeachersTable();
@@ -792,16 +797,17 @@ function renderTeachersTable(filter) {
   filter = filter || '';
   var f = filter.toLowerCase();
   var rows = teachersData.filter(function(t) {
-    return !f || t.full_name.toLowerCase().indexOf(f) >= 0 || t.phone.indexOf(f) >= 0 || (t.school_name || '').toLowerCase().indexOf(f) >= 0;
+    return !f || (t.full_name || '').toLowerCase().indexOf(f) >= 0 || (t.phone || '').indexOf(f) >= 0 || (t.school_name || '').toLowerCase().indexOf(f) >= 0;
   });
   var el = document.getElementById('content');
   el.innerHTML =
     '<div id="teachers-msg" class="msg"></div>' +
     '<div class="table-toolbar">' +
       '<div class="left"><input placeholder="Search teachers..." onkeyup="renderTeachersTable(this.value)"></div>' +
+      '<button class="btn-add" style="margin-right:8px" onclick="toggleArchivedTeachers()">' + (showArchivedTeachers ? 'Show Active Teachers' : 'Show Archived Teachers') + '</button>' +
       '<button class="btn-add" onclick="showAddTeacher()">+ Add Teacher</button>' +
     '</div>' +
-    (rows.length ? '<div class="table-wrap"><table><thead><tr><th>Name</th><th>Phone</th><th>Role</th><th>School</th><th></th></tr></thead><tbody>' +
+    (rows.length ? '<div class="table-wrap"><table><thead><tr><th>Name</th><th>Phone</th><th>Email</th><th>Role</th><th>School</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
       rows.map(function(t) {
         var roleBadge = t.role === 'head'
           ? '<span class="badge badge-head">School Head</span>'
@@ -810,12 +816,25 @@ function renderTeachersTable(filter) {
             : (t.role === 'bursar'
               ? '<span class="badge badge-teacher">Bursar</span>'
               : '<span class="badge badge-teacher">Teacher</span>'));
-        var delBtn = t.role !== 'head'
-          ? '<button class="btn-del" onclick="deleteTeacher(\'' + t.teacher_id + '\')">Delete</button>'
-          : '<span class="text-muted" style="font-size:11px">&mdash;</span>';
-        return '<tr><td><b>' + t.full_name + '</b></td><td style="font-family:monospace;font-size:12px">' + t.phone + '</td><td>' + roleBadge + '</td><td class="text-muted">' + (t.school_name || '') + '</td><td>' + delBtn + '</td></tr>';
+        var actionButtons = '<button class="btn-add-sm" onclick="editTeacher(\'' + t.teacher_id + '\')">Edit</button> ';
+        actionButtons += Number(t.active) === 1
+          ? (t.role !== 'head' ? '<button class="btn-del" onclick="deleteTeacher(\'' + t.teacher_id + '\')">Delete</button>' : '<span class="text-muted">Protected head</span>')
+          : '<button class="btn-add-sm" onclick="restoreTeacher(\'' + t.teacher_id + '\')">Restore</button>';
+        return '<tr><td><b>' + t.full_name + '</b></td><td style="font-family:monospace;font-size:12px">' + (t.phone || '') + '</td><td>' + (t.email || '&mdash;') + '</td><td>' + roleBadge + '</td><td class="text-muted">' + (t.school_name || '') + '</td><td>' + (Number(t.active) === 1 ? 'Active' : 'Archived') + '</td><td>' + actionButtons + '</td></tr>';
       }).join('') +
-    '</tbody></table><div class="pagination"><span>' + rows.length + ' teacher' + (rows.length !== 1 ? 's' : '') + '</span></div></div>' : '<div class="empty">No teachers match</div>');
+    '</tbody></table><div class="pagination"><span>' + rows.length + ' record' + (rows.length !== 1 ? 's' : '') + '</span></div></div>' : '<div class="empty">No teachers match</div>');
+}
+
+function toggleArchivedTeachers() {
+  showArchivedTeachers = !showArchivedTeachers;
+  renderTeachers();
+}
+
+function teacherRoleOptions(selected) {
+  return '<option value="teacher"' + (selected === 'teacher' ? ' selected' : '') + '>Teacher</option>' +
+    '<option value="school_admin"' + (selected === 'school_admin' ? ' selected' : '') + '>School Administrator</option>' +
+    '<option value="head"' + (selected === 'head' ? ' selected' : '') + '>School Head</option>' +
+    '<option value="bursar"' + (selected === 'bursar' ? ' selected' : '') + '>Bursar</option>';
 }
 
 function showAddTeacher() {
@@ -826,24 +845,57 @@ function showAddTeacher() {
     '<label>School</label><select id="f-teacher-school">' + schoolOpts + '</select>' +
     '<label>Full Name</label><input id="f-teacher-name" placeholder="Jane Doe">' +
     '<label>Phone (2547XXXXXXXX)</label><input id="f-teacher-phone" placeholder="254712345678">' +
-    '<label>Role</label><select id="f-teacher-role"><option value="teacher">Teacher</option><option value="school_admin">School Administrator</option><option value="head">School Head</option><option value="bursar">Bursar</option></select>',
+    '<label>Email</label><input id="f-teacher-email" type="email" placeholder="name@example.com">' +
+    '<label>Role</label><select id="f-teacher-role">' + teacherRoleOptions('teacher') + '</select>',
     function() {
       var school_id = document.getElementById('f-teacher-school').value;
       var full_name = document.getElementById('f-teacher-name').value.trim();
       var phone = document.getElementById('f-teacher-phone').value.trim();
+      var email = document.getElementById('f-teacher-email').value.trim();
       var role = document.getElementById('f-teacher-role').value;
       if (!full_name || !phone) { alert('Name and phone required'); return; }
-      api('/teachers', { method: 'POST', body: JSON.stringify({ school_id: school_id, full_name: full_name, phone: phone, role: role }) })
-        .then(function() { closeModal(); renderTeachers(); showMsg('teachers-msg', 'Teacher added', true); })
+      api('/teachers', { method: 'POST', body: JSON.stringify({ school_id: school_id, full_name: full_name, phone: phone, email: email, role: role }) })
+        .then(function(result) { closeModal(); showArchivedTeachers = false; renderTeachers(); showMsg('teachers-msg', result.restored ? 'Existing teacher membership restored.' : 'Teacher added.', true); })
         .catch(function(e) { showMsg('teachers-msg', e.message, false); });
     }
   );
 }
 
+function editTeacher(id) {
+  var t = teachersData.find(function(item) { return item.teacher_id === id; });
+  if (!t) return;
+  openModal('Edit Teacher — ' + t.teacher_id,
+    '<label>Full Name</label><input id="f-edit-teacher-name" value="' + (t.full_name || '').replace(/"/g, '&quot;') + '">' +
+    '<label>Phone</label><input id="f-edit-teacher-phone" value="' + (t.phone || '').replace(/"/g, '&quot;') + '">' +
+    '<label>Email</label><input id="f-edit-teacher-email" type="email" value="' + (t.email || '').replace(/"/g, '&quot;') + '">' +
+    '<label>Role</label><select id="f-edit-teacher-role">' + teacherRoleOptions(t.role) + '</select>' +
+    '<p class="text-muted" style="font-size:12px;margin-top:8px">Changing the role updates this teacher’s membership in this school.</p>',
+    function() {
+      var payload = {
+        full_name: document.getElementById('f-edit-teacher-name').value.trim(),
+        phone: document.getElementById('f-edit-teacher-phone').value.trim(),
+        email: document.getElementById('f-edit-teacher-email').value.trim(),
+        role: document.getElementById('f-edit-teacher-role').value
+      };
+      if (!payload.full_name || !payload.phone) { alert('Name and phone required'); return; }
+      api('/teachers/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(payload) })
+        .then(function() { closeModal(); renderTeachers(); })
+        .catch(function(e) { showMsg('teachers-msg', e.message, false); });
+    }
+  );
+}
+
+function restoreTeacher(id) {
+  if (!confirm('Restore this teacher and reactivate their school membership?')) return;
+  api('/teachers/' + encodeURIComponent(id) + '/activate', { method: 'POST', body: JSON.stringify({}) })
+    .then(function() { renderTeachers(); showMsg('teachers-msg', 'Teacher restored.', true); })
+    .catch(function(e) { showMsg('teachers-msg', e.message, false); });
+}
+
 function deleteTeacher(id) {
-  if (!confirm('Delete teacher?')) return;
-  api('/teachers/' + id, { method: 'DELETE' })
-    .then(function() { renderTeachers(); showMsg('teachers-msg', 'Deleted', true); })
+  if (!confirm('Archive this teacher? They will no longer be able to log in through this school.')) return;
+  api('/teachers/' + encodeURIComponent(id), { method: 'DELETE' })
+    .then(function() { renderTeachers(); showMsg('teachers-msg', 'Teacher archived.', true); })
     .catch(function(e) { showMsg('teachers-msg', e.message, false); });
 }
 
