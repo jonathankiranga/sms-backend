@@ -52,7 +52,7 @@ router.post('/request-otp', async (req, res) => {
       if (process.env.NODE_ENV === 'production' && !process.env.RESEND_API_KEY) {
         throw new Error('Email OTP delivery is not configured.');
       }
-      delivery = await require('../services/messaging').sendEmailOtp(ADMIN_EMAIL, code);
+      delivery = await require('../services/messaging').sendEmailOtp(ADMIN_EMAIL, code, req.db);
       if (!delivery || delivery.status !== 'sent') {
         throw new Error(delivery && delivery.error ? delivery.error : 'Email OTP delivery failed.');
       }
