@@ -6,30 +6,13 @@ const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch
 
 const STAFF_LOGIN_ROLES = ['teacher', 'head', 'bursar', 'school_admin'];
 
-const { normalizeEmail, normalizePhone, findSchoolMembership } = require('../lib/identity');
+const { normalizeEmail, findSchoolMembership } = require('../lib/identity');
 
 // Staff login is email-first. School membership and role are resolved only
 // after the email OTP has been verified.
-async function findStaffMembershipsByContact(db, { email, phone }) {
+async function findStaffMembershipsByContact(db, { email }) {
   const normalizedEmail = normalizeEmail(email);
-  const normalizedPhone = normalizePhone(phone);
-  if (!normalizedEmail && !normalizedPhone) return [];
-
-  let identifierSql;
-  let params;
-  if (normalizedEmail) {
-    identifierSql = 'LOWER(TRIM(t.email)) = ?';
-    params = [normalizedEmail];
-  } else {
-    identifierSql = `CASE
-      WHEN REPLACE(REPLACE(t.phone, ' ', ''), '-', '') REGEXP '^0[17][0-9]{8}$'
-        THEN CONCAT('254', SUBSTRING(REPLACE(REPLACE(t.phone, ' ', ''), '-', ''), 2))
-      WHEN REPLACE(REPLACE(t.phone, ' ', ''), '-', '') REGEXP '^[17][0-9]{8}$'
-        THEN CONCAT('254', REPLACE(REPLACE(t.phone, ' ', ''), '-', ''))
-      ELSE REPLACE(REPLACE(REPLACE(t.phone, ' ', ''), '-', ''), '+', '')
-    END = ?`;
-    params = [normalizedPhone];
-  }
+  if (!normalizedEmail) return [];
 
   const [rows] = await db.execute(
     `SELECT t.teacher_id, t.staff_account_id, t.school_id, t.role, t.active,
@@ -42,10 +25,10 @@ async function findStaffMembershipsByContact(db, { email, phone }) {
       AND m.staff_account_id = t.staff_account_id
       AND m.role = t.role
      LEFT JOIN schools s ON s.school_id = t.school_id
-     WHERE ${identifierSql}
+     WHERE LOWER(TRIM(t.email)) = ?
        AND t.active = 1 AND m.status = 'active'
      ORDER BY s.school_name, t.school_id, t.role`,
-    params
+    [normalizedEmail]
   );
 
   return rows;
@@ -144,6 +127,8 @@ router.post('/select-school', wrap(async (req, res) => {
   const [sessions] = await req.db.execute(
     `SELECT phone, email FROM otp_sessions
      WHERE session_id = ? AND verified = TRUE AND expires_at > NOW()
+       AND (teacher_id = '' OR teacher_id IS NULL)
+       AND (school_id = '' OR school_id IS NULL)
      LIMIT 1`,
     [sessionId]
   );
