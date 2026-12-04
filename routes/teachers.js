@@ -52,17 +52,13 @@ async function findStaffMembershipsByContact(db, { email, phone }) {
 }
 
 router.post('/request-otp', wrap(async (req, res) => {
-  const phone = normalizePhone(req.body.phone);
   const email = normalizeEmail(req.body.email);
-  if (!email && !phone) return res.status(400).json({ error: 'Enter your registered email address' });
+  if (!email) return res.status(400).json({ error: 'Enter your registered email address' });
 
-  // The account lookup is deliberately not used to reveal school membership
-  // before possession of the email address has been verified.
+  // Do not disclose school memberships or roles before email ownership is verified.
   const [known] = await req.db.execute(
-    email
-      ? 'SELECT teacher_id FROM teachers WHERE LOWER(TRIM(email)) = ? AND active = 1 LIMIT 1'
-      : 'SELECT teacher_id FROM teachers WHERE phone IS NOT NULL AND phone <> "" LIMIT 1',
-    email ? [email] : []
+    'SELECT teacher_id FROM teachers WHERE LOWER(TRIM(email)) = ? AND active = 1 LIMIT 1',
+    [email]
   );
   if (!known.length) return res.status(404).json({ error: 'No active staff account was found for that email address' });
 
@@ -72,7 +68,7 @@ router.post('/request-otp', wrap(async (req, res) => {
     \`INSERT INTO otp_sessions
        (session_id, phone, email, code, expires_at, verified, teacher_id, school_id, login_role)
      VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE), FALSE, '', '', '')\`,
-    [sessionId, phone, email || null, code]
+    [sessionId, '', email, code]
   );
 
   try {
