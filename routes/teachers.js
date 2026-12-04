@@ -6,63 +6,74 @@ const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch
 
 const STAFF_LOGIN_ROLES = ['teacher', 'head', 'bursar', 'school_admin'];
 
-const { normalizeEmail, normalizePhone, findSchoolMembership } = require('../lib/identity');
+const { normalizeEmail, findSchoolMembership } = require('../lib/identity');
 
-// The school is deliberately selected before the contact is submitted.
-// School selection is not authorization: membership is checked server-side.
+// Staff login is email-first. School membership and role are resolved only
+// after the email OTP has been verified.
+async function findStaffMembershipsByContact(db, { email }) {
+  const normalizedEmail = normalizeEmail(email);
+  if (!normalizedEmail) return [];
+
+  const [rows] = await db.execute(
+    `SELECT t.teacher_id, t.staff_account_id, t.school_id, t.role, t.active,
+            m.membership_id, m.status AS membership_status,
+            s.school_name
+     FROM teachers t
+     JOIN teacher_school_memberships m
+       ON m.teacher_id = t.teacher_id
+      AND m.school_id = t.school_id
+      AND m.staff_account_id = t.staff_account_id
+      AND m.role = t.role
+     LEFT JOIN schools s ON s.school_id = t.school_id
+     WHERE LOWER(TRIM(t.email)) = ?
+       AND t.active = 1 AND m.status = 'active'
+     ORDER BY s.school_name, t.school_id, t.role`,
+    [normalizedEmail]
+  );
+
+  return rows;
+}
+
 router.post('/request-otp', wrap(async (req, res) => {
-  const schoolId = String(req.body.school_id || '').trim();
-  const phone = normalizePhone(req.body.phone);
   const email = normalizeEmail(req.body.email);
-  const role = String(req.body.role || '').toLowerCase();
+  if (!email) return res.status(400).json({ error: 'Enter your registered email address' });
 
-  if (!schoolId) return res.status(400).json({ error: 'Select a school before requesting an OTP', code: 'SCHOOL_REQUIRED' });
-  if (!phone && !email) return res.status(400).json({ error: 'Phone or email required' });
-  if (!STAFF_LOGIN_ROLES.includes(role)) return res.status(400).json({ error: 'Valid role required (teacher, head, bursar or school_admin)' });
-
-  const [schoolRows] = await req.db.execute('SELECT school_id FROM schools WHERE school_id = ? LIMIT 1', [schoolId]);
-  if (!schoolRows.length) return res.status(404).json({ error: 'School not found' });
-
-  const found = await findSchoolMembership(req.db, { schoolId, role, phone, email });
-  if (found.ambiguous) return res.status(409).json({ error: 'More than one matching staff account exists in this school. Contact the school administrator.' });
-  if (!found.membership) return res.status(404).json({ error: 'No staff membership found for this school and role' });
-  if (found.inactive) return res.status(403).json({ error: 'Your membership is inactive. Contact your school administrator.' });
+  // Do not disclose school memberships or roles before email ownership is verified.
+  const [known] = await req.db.execute(
+    'SELECT teacher_id FROM teachers WHERE LOWER(TRIM(email)) = ? AND active = 1 LIMIT 1',
+    [email]
+  );
+  if (!known.length) return res.status(404).json({ error: 'No active staff account was found for that email address' });
 
   const code = crypto.randomInt(1000, 10000).toString();
   const sessionId = crypto.randomBytes(32).toString('hex');
   await req.db.execute(
     `INSERT INTO otp_sessions
        (session_id, phone, email, code, expires_at, verified, teacher_id, school_id, login_role)
-     VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE), FALSE, '', ?, ?)`,
-    [sessionId, phone, email || null, code, schoolId, role]
+     VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE), FALSE, '', '', '')`,
+    [sessionId, '', email, code]
   );
 
   try {
     const messaging = require('../services/messaging');
-    if (email) {
-      if (messaging.sendEmailOtp) await messaging.sendEmailOtp(email, code, req.db);
-      else throw new Error('Email OTP delivery is not configured');
-    } else {
-      await messaging.sendOtp(phone, code);
-    }
+    if (messaging.sendEmailOtp) await messaging.sendEmailOtp(email, code, req.db);
+    else throw new Error('Email OTP delivery is not configured');
   } catch (err) {
     console.error('[STAFF OTP] Delivery failed:', err.message);
     await req.db.execute('DELETE FROM otp_sessions WHERE session_id = ?', [sessionId]);
     return res.status(503).json({ error: 'Unable to send the verification code. Please try again.' });
   }
 
-  res.json({ session_id: sessionId, message: 'OTP sent', school_id: schoolId });
+  res.json({ session_id: sessionId, message: 'OTP sent' });
 }));
 
 router.post('/verify-otp', wrap(async (req, res) => {
   const sessionId = String(req.body.session_id || '').trim();
   const code = String(req.body.code || '').trim();
-  const role = String(req.body.role || '').toLowerCase();
   if (!sessionId || !code) return res.status(400).json({ error: 'Missing session_id or code' });
-  if (!STAFF_LOGIN_ROLES.includes(role)) return res.status(400).json({ error: 'Valid role required (teacher, head, bursar or school_admin)' });
 
   const [sessions] = await req.db.execute(
-    `SELECT phone, email, school_id, login_role
+    `SELECT phone, email
      FROM otp_sessions
      WHERE session_id = ? AND code = ? AND expires_at > NOW() AND verified = FALSE
      LIMIT 1`,
@@ -79,28 +90,65 @@ router.post('/verify-otp', wrap(async (req, res) => {
   }
 
   const session = sessions[0];
-  if (!session.school_id || session.login_role !== role) {
-    return res.status(403).json({ error: 'The selected school or login role does not match this verification session' });
+  const memberships = await findStaffMembershipsByContact(req.db, session);
+  if (!memberships.length) return res.status(404).json({ error: 'No active school membership is linked to this verified contact' });
+
+  await req.db.execute(
+    'UPDATE otp_sessions SET verified = TRUE, expires_at = DATE_ADD(NOW(), INTERVAL 10 MINUTE) WHERE session_id = ?',
+    [sessionId]
+  );
+
+  const schoolsById = new Map();
+  for (const membership of memberships) {
+    const key = String(membership.school_id);
+    if (!schoolsById.has(key)) {
+      schoolsById.set(key, {
+        school_id: membership.school_id,
+        school_name: membership.school_name || 'School',
+        roles: []
+      });
+    }
+    const school = schoolsById.get(key);
+    if (!school.roles.includes(membership.role)) school.roles.push(membership.role);
   }
 
-  const found = await findSchoolMembership(req.db, {
-    schoolId: session.school_id,
-    role,
-    phone: session.phone,
-    email: session.email
+  res.json({
+    verified: true,
+    session_id: sessionId,
+    schools: Array.from(schoolsById.values())
   });
-  if (found.ambiguous) return res.status(409).json({ error: 'Staff membership is ambiguous. Contact the school administrator.' });
-  if (!found.membership) return res.status(404).json({ error: 'Staff membership no longer exists for the selected school' });
-  if (found.inactive) return res.status(403).json({ error: 'Your membership is inactive. Contact your school administrator.' });
+}));
 
-  const teacher = found.membership;
+router.post('/select-school', wrap(async (req, res) => {
+  const sessionId = String(req.body.session_id || '').trim();
+  const schoolId = String(req.body.school_id || '').trim();
+  if (!sessionId || !schoolId) return res.status(400).json({ error: 'Verification session and school are required' });
+
+  const [sessions] = await req.db.execute(
+    `SELECT phone, email FROM otp_sessions
+     WHERE session_id = ? AND verified = TRUE AND expires_at > NOW()
+       AND (teacher_id = '' OR teacher_id IS NULL)
+       AND (school_id = '' OR school_id IS NULL)
+     LIMIT 1`,
+    [sessionId]
+  );
+  if (!sessions.length) return res.status(401).json({ error: 'Your verification session has expired. Request a new OTP.' });
+
+  const memberships = await findStaffMembershipsByContact(req.db, sessions[0]);
+  const schoolMemberships = memberships.filter(row => String(row.school_id) === schoolId);
+  if (!schoolMemberships.length) return res.status(403).json({ error: 'This school is not linked to the verified account' });
+  if (schoolMemberships.length > 1) {
+    return res.status(409).json({ error: 'More than one active staff record uses this email in the selected school. Ask the school administrator to reconcile the staff records.' });
+  }
+  const membership = schoolMemberships[0];
+
   await req.db.execute(
-    'UPDATE otp_sessions SET verified = TRUE, expires_at = DATE_ADD(NOW(), INTERVAL 4 HOUR), teacher_id = ? WHERE session_id = ?',
-    [teacher.teacher_id, sessionId]
+    'UPDATE otp_sessions SET teacher_id = ?, school_id = ?, login_role = ?, expires_at = DATE_ADD(NOW(), INTERVAL 4 HOUR) WHERE session_id = ? AND verified = TRUE',
+    [membership.teacher_id, membership.school_id, membership.role, sessionId]
   );
 
   let terms = null;
-  if (teacher.role === 'head') {
+  if (membership.role === 'head') {
     try {
       const { TERMS } = require('../terms/headteacher');
       await req.db.execute(`CREATE TABLE IF NOT EXISTS terms_acceptance (
@@ -111,7 +159,7 @@ router.post('/verify-otp', wrap(async (req, res) => {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
       const [termsRows] = await req.db.execute(
         'SELECT accepted_at FROM terms_acceptance WHERE teacher_id = ?',
-        [teacher.teacher_id]
+        [membership.teacher_id]
       );
       terms = {
         required: true,
@@ -125,11 +173,11 @@ router.post('/verify-otp', wrap(async (req, res) => {
   }
 
   res.json({
-    teacher_id: teacher.teacher_id,
-    staff_account_id: teacher.staff_account_id || null,
-    membership_id: teacher.membership_id || null,
-    school_id: teacher.school_id,
-    role: teacher.role,
+    teacher_id: membership.teacher_id,
+    staff_account_id: membership.staff_account_id || null,
+    membership_id: membership.membership_id || null,
+    school_id: membership.school_id,
+    role: membership.role,
     session_id: sessionId,
     verified: true,
     terms
