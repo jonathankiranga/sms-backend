@@ -209,9 +209,9 @@ router.post('/auth/google', wrap(async (req, res) => {
     const sessionId = crypto.randomBytes(32).toString('hex');
     await req.db.execute(
       `INSERT INTO otp_sessions
-        (session_id, phone, email, code, expires_at, verified, teacher_id, school_id, login_role)
-       VALUES (?, '', ?, '0000', DATE_ADD(NOW(), INTERVAL 4 HOUR), TRUE, ?, ?, ?)`,
-      [sessionId, email, teacher.teacher_id, schoolId, role]
+        (session_id, phone, email, code, expires_at, verified, teacher_id)
+       VALUES (?, '', ?, '0000', DATE_ADD(NOW(), INTERVAL 4 HOUR), TRUE, ?)`,
+      [sessionId, email, teacher.teacher_id]
     );
     res.json({
       teacher_id: teacher.teacher_id,
@@ -246,9 +246,9 @@ router.post('/auth/google/dev', wrap(async (req, res) => {
   const sessionId = crypto.randomBytes(32).toString('hex');
   await req.db.execute(
     `INSERT INTO otp_sessions
-      (session_id, phone, email, code, expires_at, verified, teacher_id, school_id, login_role)
-     VALUES (?, '', ?, '0000', DATE_ADD(NOW(), INTERVAL 4 HOUR), TRUE, ?, ?, ?)`,
-    [sessionId, email, teacher.teacher_id, schoolId, role]
+      (session_id, phone, email, code, expires_at, verified, teacher_id)
+     VALUES (?, '', ?, '0000', DATE_ADD(NOW(), INTERVAL 4 HOUR), TRUE, ?)`,
+    [sessionId, email, teacher.teacher_id]
   );
   res.json({
     teacher_id: teacher.teacher_id,
