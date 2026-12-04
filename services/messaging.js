@@ -89,8 +89,8 @@ const EMAIL_TEMPLATE_DEFAULTS = {
   point_of_contact: {
     label: 'Point of Contact Email',
     subject: 'Your school is now set up on Education APP — {{school_name}}',
-    html: '<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#263238;"><h2 style="color:#7B4F9B;">Education APP</h2><p>Hello {{contact_name}},</p><p>You have been recorded as the point of contact for <strong>{{school_name}}</strong>.</p><p><strong>School ID:</strong> {{school_id}}<br><strong>Head Teacher:</strong> {{headteacher_name}}<br><strong>Head Teacher email:</strong> {{headteacher_email}}</p><h3>School Portal Access</h3><p>These links take you to the relevant portals. A link does not automatically create an account or grant access. Each person who needs portal access must first register/create their own account under the correct role (school administrator, headteacher, teacher, or parent), then sign in with that account. Use only the portal matching your assigned role.</p><ul><li><a href="{{headteacher_portal_url}}">Headteacher Portal</a> — {{headteacher_portal_url}}</li><li><a href="{{teacher_portal_url}}">Teacher Portal</a> — {{teacher_portal_url}}</li><li><a href="{{parent_portal_url}}">Parent Portal</a> — {{parent_portal_url}}</li><li><a href="{{school_portal_url}}">Bursar Portal (Bazar)</a> — {{school_portal_url}}</li></ul><p>To sign in, each user enters their registered email address and verifies the OTP sent to that email. After successful verification, the portal displays the schools linked to that account so the user can select the correct school. Users do not search the public school directory to sign in.</p><p>Regards,<br>Education APP Support<br>Smarternow Data Venture</p></div>',
-    text: 'Hello {{contact_name}},\n\nYou have been recorded as the point of contact for {{school_name}}.\nSchool ID: {{school_id}}\nHead Teacher: {{headteacher_name}}\nHead Teacher email: {{headteacher_email}}\nPortal access: These links do not automatically create an account or grant access. Each person who needs portal access must first register/create their own account under the correct role (school administrator, headteacher, teacher, or parent), then sign in with that account. Use only the portal matching your assigned role.\nHeadteacher Portal: {{headteacher_portal_url}}\nTeacher Portal: {{teacher_portal_url}}\nParent Portal: {{parent_portal_url}}\nBasar: {{school_portal_url}}\n\nSign-in uses email OTP verification first. After the OTP is verified, the portal displays the schools linked to that account for the user to select; users do not search the public school directory.\n\nEducation APP Support\nSmarternow Data Venture'
+    html: '<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#263238;"><h2 style="color:#7B4F9B;">Education APP</h2><p>Hello {{contact_name}},</p><p>You have been recorded as the point of contact for <strong>{{school_name}}</strong>.</p><p><strong>School ID:</strong> {{school_id}}<br><strong>Head Teacher:</strong> {{headteacher_name}}<br><strong>Head Teacher email:</strong> {{headteacher_email}}</p><h3>School Portal Access</h3><p>These links take you to the relevant portals. A link does not automatically create an account or grant access. Each person who needs portal access must first register/create their own account under the correct role (school administrator, headteacher, teacher, or parent), then sign in with that account. Use only the portal matching your assigned role.</p><ul><li><a href="{{headteacher_portal_url}}">Headteacher Portal</a> — {{headteacher_portal_url}}</li><li><a href="{{teacher_portal_url}}">Teacher Portal</a> — {{teacher_portal_url}}</li><li><a href="{{parent_portal_url}}">Parent Portal</a> — {{parent_portal_url}}</li><li><a href="{{school_portal_url}}">Basar</a> — {{school_portal_url}}</li></ul><p>To sign in, each user enters their registered contact details and verifies the OTP sent to that contact. After successful verification, the portal displays the schools linked to that account so the user can select the correct school. Users do not search the public school directory to sign in.</p><p>Regards,<br>Education APP Support<br>Smarternow Data Venture</p></div>',
+    text: 'Hello {{contact_name}},\n\nYou have been recorded as the point of contact for {{school_name}}.\nSchool ID: {{school_id}}\nHead Teacher: {{headteacher_name}}\nHead Teacher email: {{headteacher_email}}\nPortal access: These links do not automatically create an account or grant access. Each person who needs portal access must first register/create their own account under the correct role (school administrator, headteacher, teacher, or parent), then sign in with that account. Use only the portal matching your assigned role.\nHeadteacher Portal: {{headteacher_portal_url}}\nTeacher Portal: {{teacher_portal_url}}\nParent Portal: {{parent_portal_url}}\nBasar: {{school_portal_url}}\n\nSign-in verifies the user's registered contact by OTP first. After the OTP is verified, the portal displays the schools linked to that account for the user to select; users do not search the public school directory.\n\nEducation APP Support\nSmarternow Data Venture'
   }
 };
 
@@ -198,10 +198,10 @@ async function sendEmailTemplateTest(db, key, to) {
       school_id: 'SCH-TEST',
       headteacher_name: 'Sample Head Teacher',
       headteacher_email: 'headteacher@example.com',
-      headteacher_portal_url: process.env.HEADTEACHER_PORTAL_URL || 'https://principle.smarternowapps.co.ke/',
+      headteacher_portal_url: 'https://principle.smarternowapps.co.ke/',
       teacher_portal_url: process.env.TEACHER_PORTAL_URL || 'https://teacher.smarternowapps.co.ke/',
       parent_portal_url: process.env.PARENT_PORTAL_URL || 'https://parent.smarternowapps.co.ke/',
-      school_portal_url: process.env.SCHOOL_PORTAL_URL || 'https://bazar.smarternowapps.co.ke/'
+      school_portal_url: 'https://bazar.smarternowapps.co.ke/'
     };
   } else {
     throw new Error('Unknown email template');
@@ -218,10 +218,10 @@ async function sendPointOfContactEmail(db, details) {
       school_id: details.school_id,
       headteacher_name: details.headteacher_name,
       headteacher_email: details.headteacher_email || 'Not provided',
-      headteacher_portal_url: process.env.HEADTEACHER_PORTAL_URL || 'https://principle.smarternowapps.co.ke/',
+      headteacher_portal_url: 'https://principle.smarternowapps.co.ke/',
       teacher_portal_url: process.env.TEACHER_PORTAL_URL || 'https://teacher.smarternowapps.co.ke/',
       parent_portal_url: process.env.PARENT_PORTAL_URL || 'https://parent.smarternowapps.co.ke/',
-      school_portal_url: process.env.SCHOOL_PORTAL_URL || 'https://bazar.smarternowapps.co.ke/'
+      school_portal_url: 'https://bazar.smarternowapps.co.ke/'
     }
   });
 }
