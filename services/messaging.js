@@ -176,8 +176,9 @@ async function sendEmailTemplateTest(db, key, to) {
   const samples = {
     otp_verification: { otp_code: '123456' },
     terms_acceptance: { product_name: 'Education APP', terms_version: 'test', terms_html: '<p>Sample accepted terms document.</p>', terms_text: 'Sample accepted terms document.' },
-    point_of_contact: { contact_name: 'Sample Contact', school_name: 'Sample School', school_id: 'SCH-TEST', headteacher_name: 'Sample Head Teacher', headteacher_email: 'headteacher@example.com', admin_portal_url: process.env.ADMIN_PORTAL_URL || 'https://admin.smarternowapps.co.ke/',
-      admin_portal_url: process.env.ADMIN_PORTAL_URL || 'https://admin.smarternowapps.co.ke/', headteacher_portal_url: process.env.HEADTEACHER_PORTAL_URL || 'https://headteacher.smarternowapps.co.ke/', teacher_portal_url: process.env.TEACHER_PORTAL_URL || 'https://teacher.smarternowapps.co.ke/', parent_portal_url: process.env.PARENT_PORTAL_URL || 'https://parent.smarternowapps.co.ke/', school_portal_url: process.env.SCHOOL_PORTAL_URL || 'https://portal.smarternowapps.co.ke/',
+    point_of_contact: { contact_name: 'Sample Contact', school_name: 'Sample School', school_id: 'SCH-TEST', headteacher_name: 'Sample Head Teacher', headteacher_email: 'headteacher@example.com',
+      admin_portal_url: process.env.ADMIN_PORTAL_URL || 'https://admin.smarternowapps.co.ke/',
+      headteacher_portal_url: process.env.HEADTEACHER_PORTAL_URL || 'https://headteacher.smarternowapps.co.ke/',
       teacher_portal_url: process.env.TEACHER_PORTAL_URL || 'https://teacher.smarternowapps.co.ke/',
       parent_portal_url: process.env.PARENT_PORTAL_URL || 'https://parent.smarternowapps.co.ke/',
       school_portal_url: process.env.SCHOOL_PORTAL_URL || 'https://portal.smarternowapps.co.ke/' }
