@@ -20,8 +20,6 @@ router.post('/request-otp', wrap(async (req, res) => {
   const email = req.body.email ? String(req.body.email).trim().toLowerCase() : '';
   const schoolId = req.body.school_id ? String(req.body.school_id).trim() : '';
   if (!normPhone && !email) return res.status(400).json({ error: 'Phone number or email required' });
-  if (!schoolId) return res.status(400).json({ error: 'Select your child’s school before requesting an OTP' });
-
   // Resolve both identifiers to one global parent account. Never silently
   // combine two accounts when the supplied phone and email disagree.
   const conditions = [];
@@ -57,23 +55,26 @@ router.post('/request-otp', wrap(async (req, res) => {
     return res.status(409).json({ error: 'Your email and telephone number are associated with different parent accounts. Sign in using the email alone to verify and consolidate the matching parent records.' });
   }
 
-  // The selected school must already have an active student relationship
-  // under one of the accounts matching this verified contact.
+  // If a legacy client supplies a school, retain its school-membership check.
+  // Current clients verify the contact first and choose from linked schools after OTP.
   const accountIds = [...new Set(matches.map(row => Number(row.parent_account_id)))];
-  const placeholders = accountIds.map(() => '?').join(',');
-  const [schoolLinks] = await req.db.execute(
-    `SELECT DISTINCT r.parent_account_id
-     FROM parent_student_relationships r
-     JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
-     WHERE r.school_id = ? AND r.status = 'active'
-       AND s.enrollment_status = 'Active'
-       AND r.parent_account_id IN (${placeholders})`,
-    [schoolId, ...accountIds]
-  );
-  const eligibleIds = new Set(schoolLinks.map(row => Number(row.parent_account_id)));
-  const eligibleMatches = matches.filter(row => eligibleIds.has(Number(row.parent_account_id)));
-  if (!eligibleMatches.length) {
-    return res.status(403).json({ error: 'This contact is not linked to an active student at the selected school. Check the school or ask the school to update your parent details.' });
+  let eligibleMatches = matches;
+  if (schoolId) {
+    const placeholders = accountIds.map(() => '?').join(',');
+    const [schoolLinks] = await req.db.execute(
+      `SELECT DISTINCT r.parent_account_id
+       FROM parent_student_relationships r
+       JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
+       WHERE r.school_id = ? AND r.status = 'active'
+         AND s.enrollment_status = 'Active'
+         AND r.parent_account_id IN (${placeholders})`,
+      [schoolId, ...accountIds]
+    );
+    const eligibleIds = new Set(schoolLinks.map(row => Number(row.parent_account_id)));
+    eligibleMatches = matches.filter(row => eligibleIds.has(Number(row.parent_account_id)));
+    if (!eligibleMatches.length) {
+      return res.status(403).json({ error: 'This contact is not linked to an active student at the selected school. Check the school or ask the school to update your parent details.' });
+    }
   }
 
   // Prefer the account that is actually linked to the selected school. OTP
@@ -307,6 +308,17 @@ router.post('/verify-otp', wrap(async (req, res) => {
     [accountId]
   );
 
+  const [linkedSchools] = await req.db.execute(
+    `SELECT DISTINCT s.school_id, s.school_name
+     FROM parent_student_relationships r
+     JOIN students st ON st.student_id = r.student_id AND st.school_id = r.school_id
+     JOIN schools s ON s.school_id = r.school_id
+     WHERE r.parent_account_id = ? AND r.status = 'active'
+       AND st.enrollment_status = 'Active'
+     ORDER BY s.school_name`,
+    [accountId]
+  );
+
   res.json({
     session_id,
     parent_account_id: accountId,
@@ -314,7 +326,8 @@ router.post('/verify-otp', wrap(async (req, res) => {
     parent_name: account.full_name,
     verified: true,
     registered: true,
-    linked_children: Number(countRows[0]?.cnt || 0)
+    linked_children: Number(countRows[0]?.cnt || 0),
+    schools: linkedSchools
   });
 }));
 
