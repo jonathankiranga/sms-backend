@@ -121,7 +121,14 @@ async function getEmailTemplate(db, key) {
       );
       for (const row of rows) {
         const field = row.setting_key.slice(('email_template_' + key + '_').length);
-        if (keys.includes(field)) template[field] = row.setting_value;
+        // Empty/whitespace app_settings values must not hide the built-in
+        // defaults in the Admin Email Templates editor or live email delivery.
+        // A template field is only overridden when an administrator saved
+        // actual content for it.
+        if (keys.includes(field) && row.setting_value !== null &&
+            String(row.setting_value).trim() !== '') {
+          template[field] = row.setting_value;
+        }
       }
     } catch (err) {
       console.warn('[EMAIL TEMPLATE] Using defaults because templates could not be loaded:', err.message);
