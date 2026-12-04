@@ -664,12 +664,33 @@ router.post('/schools/setup', async (req, res) => {
     setupStage = 'commit school setup transaction';
     await conn.commit();
 
+    // Send the Point of Contact Email after the school transaction commits.
+    // Email failure must never undo a successfully created school.
+    let pointOfContactEmail = { status: 'not_sent', reason: 'No point-of-contact email supplied' };
+    if (contact_email) {
+      try {
+        pointOfContactEmail = await require('../services/messaging').sendPointOfContactEmail(req.db, {
+          contact_email,
+          contact_name: contact_name || 'School contact',
+          school_name,
+          school_id: schoolId,
+          headteacher_name,
+          headteacher_email: headteacher_email || ''
+        });
+      } catch (emailError) {
+        console.error('[POINT OF CONTACT EMAIL]', emailError.message);
+        pointOfContactEmail = { status: 'failed', error: emailError.message };
+      }
+    }
+
     res.json({
       success: true,
       school_id: schoolId,
       school_name,
       headteacher_id: headId,
       headteacher_email: headteacher_email || null,
+      point_of_contact_email: contact_email || null,
+      point_of_contact_email_status: pointOfContactEmail.status,
       sales_rep_id: repId,
       sales_rep_name: repName,
       classes: classRows,
@@ -1352,6 +1373,70 @@ router.post('/report-settings', async (req, res) => {
   );
 
   res.json({ saved: true, school_id });
+});
+
+// SYSTEM EMAIL TEMPLATES — templates are editable by authenticated administrators.
+router.get('/email-templates', async (req, res) => {
+  try {
+    const messaging = require('../services/messaging');
+    const templates = {};
+    for (const key of Object.keys(messaging.EMAIL_TEMPLATE_DEFAULTS)) {
+      templates[key] = await messaging.getEmailTemplate(req.db, key);
+      templates[key].label = messaging.EMAIL_TEMPLATE_DEFAULTS[key].label;
+    }
+    res.json({ templates });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/email-templates/:key', async (req, res) => {
+  const messaging = require('../services/messaging');
+  const key = req.params.key;
+  if (!messaging.EMAIL_TEMPLATE_DEFAULTS[key]) return res.status(404).json({ error: 'Email template not found' });
+  const fields = ['subject', 'html', 'text'];
+  for (const field of fields) {
+    if (typeof req.body[field] !== 'string') return res.status(400).json({ error: field + ' must be text' });
+    if (req.body[field].length > (field === 'subject' ? 500 : 100000)) {
+      return res.status(400).json({ error: field + ' is too long' });
+    }
+  }
+  try {
+    for (const field of fields) {
+      const settingKey = 'email_template_' + key + '_' + field;
+      await req.db.execute(
+        'INSERT INTO app_settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)',
+        [settingKey, req.body[field]]
+      );
+    }
+    res.json({ saved: true, key });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/email-templates/:key', async (req, res) => {
+  const messaging = require('../services/messaging');
+  const key = req.params.key;
+  if (!messaging.EMAIL_TEMPLATE_DEFAULTS[key]) return res.status(404).json({ error: 'Email template not found' });
+  try {
+    await req.db.execute('DELETE FROM app_settings WHERE setting_key LIKE ?', ['email_template_' + key + '_%']);
+    res.json({ reset: true, key });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/email-templates/:key/test', async (req, res) => {
+  const messaging = require('../services/messaging');
+  const key = req.params.key;
+  if (!messaging.EMAIL_TEMPLATE_DEFAULTS[key]) return res.status(404).json({ error: 'Email template not found' });
+  try {
+    const result = await messaging.sendEmailTemplateTest(req.db, key, ADMIN_EMAIL);
+    res.json({ success: result.status === 'sent', status: result.status, recipient: ADMIN_EMAIL, error: result.error || null });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // SETTINGS
