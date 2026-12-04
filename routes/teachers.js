@@ -21,18 +21,18 @@ async function findStaffMembershipsByContact(db, { email, phone }) {
     identifierSql = 'LOWER(TRIM(t.email)) = ?';
     params = [normalizedEmail];
   } else {
-    identifierSql = \`CASE
+    identifierSql = `CASE
       WHEN REPLACE(REPLACE(t.phone, ' ', ''), '-', '') REGEXP '^0[17][0-9]{8}$'
         THEN CONCAT('254', SUBSTRING(REPLACE(REPLACE(t.phone, ' ', ''), '-', ''), 2))
       WHEN REPLACE(REPLACE(t.phone, ' ', ''), '-', '') REGEXP '^[17][0-9]{8}$'
         THEN CONCAT('254', REPLACE(REPLACE(t.phone, ' ', ''), '-', ''))
       ELSE REPLACE(REPLACE(REPLACE(t.phone, ' ', ''), '-', ''), '+', '')
-    END = ?\`;
+    END = ?`;
     params = [normalizedPhone];
   }
 
   const [rows] = await db.execute(
-    \`SELECT t.teacher_id, t.staff_account_id, t.school_id, t.role, t.active,
+    `SELECT t.teacher_id, t.staff_account_id, t.school_id, t.role, t.active,
             m.membership_id, m.status AS membership_status,
             s.school_name
      FROM teachers t
@@ -42,9 +42,9 @@ async function findStaffMembershipsByContact(db, { email, phone }) {
       AND m.staff_account_id = t.staff_account_id
       AND m.role = t.role
      LEFT JOIN schools s ON s.school_id = t.school_id
-     WHERE \${identifierSql}
+     WHERE ${identifierSql}
        AND t.active = 1 AND m.status = 'active'
-     ORDER BY s.school_name, t.school_id, t.role\`,
+     ORDER BY s.school_name, t.school_id, t.role`,
     params
   );
 
@@ -65,20 +65,16 @@ router.post('/request-otp', wrap(async (req, res) => {
   const code = crypto.randomInt(1000, 10000).toString();
   const sessionId = crypto.randomBytes(32).toString('hex');
   await req.db.execute(
-    \`INSERT INTO otp_sessions
+    `INSERT INTO otp_sessions
        (session_id, phone, email, code, expires_at, verified, teacher_id, school_id, login_role)
-     VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE), FALSE, '', '', '')\`,
+     VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE), FALSE, '', '', '')`,
     [sessionId, '', email, code]
   );
 
   try {
     const messaging = require('../services/messaging');
-    if (email) {
-      if (messaging.sendEmailOtp) await messaging.sendEmailOtp(email, code, req.db);
-      else throw new Error('Email OTP delivery is not configured');
-    } else {
-      await messaging.sendOtp(phone, code);
-    }
+    if (messaging.sendEmailOtp) await messaging.sendEmailOtp(email, code, req.db);
+    else throw new Error('Email OTP delivery is not configured');
   } catch (err) {
     console.error('[STAFF OTP] Delivery failed:', err.message);
     await req.db.execute('DELETE FROM otp_sessions WHERE session_id = ?', [sessionId]);
@@ -94,10 +90,10 @@ router.post('/verify-otp', wrap(async (req, res) => {
   if (!sessionId || !code) return res.status(400).json({ error: 'Missing session_id or code' });
 
   const [sessions] = await req.db.execute(
-    \`SELECT phone, email
+    `SELECT phone, email
      FROM otp_sessions
      WHERE session_id = ? AND code = ? AND expires_at > NOW() AND verified = FALSE
-     LIMIT 1\`,
+     LIMIT 1`,
     [sessionId, code]
   );
   if (!sessions.length) {
@@ -146,9 +142,9 @@ router.post('/select-school', wrap(async (req, res) => {
   if (!sessionId || !schoolId) return res.status(400).json({ error: 'Verification session and school are required' });
 
   const [sessions] = await req.db.execute(
-    \`SELECT phone, email FROM otp_sessions
+    `SELECT phone, email FROM otp_sessions
      WHERE session_id = ? AND verified = TRUE AND expires_at > NOW()
-     LIMIT 1\`,
+     LIMIT 1`,
     [sessionId]
   );
   if (!sessions.length) return res.status(401).json({ error: 'Your verification session has expired. Request a new OTP.' });
@@ -166,12 +162,12 @@ router.post('/select-school', wrap(async (req, res) => {
   if (membership.role === 'head') {
     try {
       const { TERMS } = require('../terms/headteacher');
-      await req.db.execute(\`CREATE TABLE IF NOT EXISTS terms_acceptance (
+      await req.db.execute(`CREATE TABLE IF NOT EXISTS terms_acceptance (
         teacher_id VARCHAR(40) NOT NULL,
         accepted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         ip_address VARCHAR(45) NULL,
         PRIMARY KEY (teacher_id)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4\`);
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
       const [termsRows] = await req.db.execute(
         'SELECT accepted_at FROM terms_acceptance WHERE teacher_id = ?',
         [membership.teacher_id]
