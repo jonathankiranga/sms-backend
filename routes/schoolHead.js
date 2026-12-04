@@ -1132,6 +1132,9 @@ router.post('/:schoolId/terms/accept', async (req, res) => {
         const messaging = require('../services/messaging');
         if (!messaging.sendTermsAcceptanceEmail) return null;
         return await messaging.sendTermsAcceptanceEmail({
+          db: req.db,
+          productName: TERMS.product_name,
+          termsVersion: TERMS.version,
           to: headteacher.email,
           cc,
           subject: `Accepted: Headteacher Terms & Conditions — ${TERMS.product_name} (v${TERMS.version})`,
