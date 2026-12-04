@@ -49,8 +49,8 @@ router.post('/request-otp', wrap(async (req, res) => {
   const sessionId = crypto.randomBytes(32).toString('hex');
   await req.db.execute(
     `INSERT INTO otp_sessions
-       (session_id, phone, email, code, expires_at, verified, teacher_id, school_id, login_role)
-     VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE), FALSE, '', '', '')`,
+       (session_id, phone, email, code, expires_at, verified, teacher_id)
+     VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE), FALSE, '')`,
     [sessionId, '', email, code]
   );
 
@@ -128,7 +128,6 @@ router.post('/select-school', wrap(async (req, res) => {
     `SELECT phone, email FROM otp_sessions
      WHERE session_id = ? AND verified = TRUE AND expires_at > NOW()
        AND (teacher_id = '' OR teacher_id IS NULL)
-       AND (school_id = '' OR school_id IS NULL)
      LIMIT 1`,
     [sessionId]
   );
@@ -143,8 +142,8 @@ router.post('/select-school', wrap(async (req, res) => {
   const membership = schoolMemberships[0];
 
   await req.db.execute(
-    'UPDATE otp_sessions SET teacher_id = ?, school_id = ?, login_role = ?, expires_at = DATE_ADD(NOW(), INTERVAL 4 HOUR) WHERE session_id = ? AND verified = TRUE',
-    [membership.teacher_id, membership.school_id, membership.role, sessionId]
+    'UPDATE otp_sessions SET teacher_id = ?, expires_at = DATE_ADD(NOW(), INTERVAL 4 HOUR) WHERE session_id = ? AND verified = TRUE',
+    [membership.teacher_id, sessionId]
   );
 
   let terms = null;
