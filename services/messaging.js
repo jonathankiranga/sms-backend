@@ -142,8 +142,8 @@ async function sendConfiguredEmail({ db, key, to, cc, values, fallbackSubject, f
   // Point of Contact template in app_settings contains hard-coded legacy URLs.
   if (key === 'point_of_contact') {
     const replacements = [
-      [/(?:https?:\\/\\/)?headteacher\\.smarternowapps\\.co\\.ke\\/?/gi, 'https://principle.smarternowapps.co.ke/'],
-      [/(?:https?:\\/\\/)?portal\\.smarternowapps\\.co\\.ke\\/?/gi, 'https://bazar.smarternowapps.co.ke/']
+      [/(?:https?:\/\/)?headteacher\.smarternowapps\.co\.ke\/?/gi, 'https://principle.smarternowapps.co.ke/'],
+      [/(?:https?:\/\/)?portal\.smarternowapps\.co\.ke\/?/gi, 'https://bazar.smarternowapps.co.ke/']
     ];
     for (const [pattern, url] of replacements) {
       html = html.replace(pattern, url);
