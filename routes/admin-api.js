@@ -1089,10 +1089,14 @@ router.get('/teachers', async (req, res) => {
   const limit = parseInt(req.query.limit) || 0;
   // The admin Teachers list shows current staff only. Removed staff remain
   // archived in the database so historical records and audit references survive.
-  let sql = 'SELECT t.*, s.school_name FROM teachers t JOIN schools s ON t.school_id = s.school_id WHERE t.active = 1';
+  const includeArchived = req.query.include_archived === '1';
+  let sql = 'SELECT t.*, s.school_name FROM teachers t JOIN schools s ON t.school_id = s.school_id';
+  const conditions = [];
   const params = [];
-  if (school_id) { sql += ' AND t.school_id = ?'; params.push(school_id); }
-  sql += ' ORDER BY s.school_name, t.full_name';
+  if (!includeArchived) conditions.push('t.active = 1');
+  if (school_id) { conditions.push('t.school_id = ?'); params.push(school_id); }
+  if (conditions.length) sql += ' WHERE ' + conditions.join(' AND ');
+  sql += ' ORDER BY t.active DESC, s.school_name, t.full_name';
   if (limit > 0) sql += ' LIMIT ' + limit;
   const [rows] = await req.db.execute(sql, params);
   res.json({ teachers: rows });
@@ -1106,17 +1110,50 @@ router.post('/teachers', async (req, res) => {
     if (role && !['teacher', 'head', 'bursar', 'school_admin'].includes(role)) { return res.status(400).json({ error: 'Invalid staff role.' }); }
     const requestedRole = role || 'teacher';
     await conn.beginTransaction();
-    const [existing] = await conn.execute('SELECT teacher_id FROM teachers WHERE school_id = ? AND phone = ? AND role = ? LIMIT 1', [school_id, phone, requestedRole]);
-    if (existing.length > 0) { await conn.rollback(); return res.status(409).json({ error: `Phone ${phone} is already registered as ${requestedRole}` }); }
+
+    // Reuse an existing inactive membership for this school/contact rather than
+    // creating a duplicate teacher identity or rejecting a legitimate return.
+    const [matches] = await conn.execute(
+      `SELECT teacher_id, full_name, phone, email, role, active, staff_account_id
+       FROM teachers
+       WHERE school_id = ? AND (phone = ? OR (? <> '' AND LOWER(TRIM(email)) = LOWER(TRIM(?))))
+       ORDER BY active DESC LIMIT 2 FOR UPDATE`,
+      [school_id, phone, email || '', email || '']
+    );
+    if (matches.length > 1) {
+      await conn.rollback();
+      return res.status(409).json({ error: 'More than one existing teacher matches these contact details. Resolve the duplicate records before restoring this teacher.' });
+    }
+    if (matches.length === 1) {
+      const existingTeacher = matches[0];
+      if (Number(existingTeacher.active) === 1) {
+        await conn.rollback();
+        return res.status(409).json({ error: 'This teacher is already active in the selected school. Use Edit to change the role or contact details.' });
+      }
+      await conn.execute(
+        'UPDATE teachers SET full_name = ?, phone = ?, email = ?, role = ?, active = 1 WHERE teacher_id = ?',
+        [full_name, phone, email || null, requestedRole, existingTeacher.teacher_id]
+      );
+      await syncTeacherIdentity(conn, existingTeacher.teacher_id);
+      await conn.commit();
+      return res.json({ teacher_id: existingTeacher.teacher_id, full_name, restored: true });
+    }
+
     if (email) {
-      const [emailOwner] = await conn.execute('SELECT teacher_id FROM teachers WHERE school_id = ? AND email = ? AND role = ? LIMIT 1', [school_id, email, requestedRole]);
-      if (emailOwner.length > 0) { await conn.rollback(); return res.status(409).json({ error: `Email ${email} is already registered as ${requestedRole}` }); }
+      const [emailOwner] = await conn.execute(
+        'SELECT teacher_id FROM teachers WHERE school_id = ? AND LOWER(TRIM(email)) = LOWER(TRIM(?)) LIMIT 1',
+        [school_id, email]
+      );
+      if (emailOwner.length) {
+        await conn.rollback();
+        return res.status(409).json({ error: 'This email is already associated with another teacher record in this school.' });
+      }
     }
     const teacherId = await nextTeacherId(conn);
-    await conn.execute('INSERT INTO teachers (teacher_id, full_name, phone, email, school_id, role) VALUES (?, ?, ?, ?, ?, ?)', [teacherId, full_name, phone, email || null, school_id, requestedRole]);
+    await conn.execute('INSERT INTO teachers (teacher_id, full_name, phone, email, school_id, role, active) VALUES (?, ?, ?, ?, ?, ?, 1)', [teacherId, full_name, phone, email || null, school_id, requestedRole]);
     await ensureStaffIdentity(conn, { teacher_id: teacherId, full_name, phone, email: email || null, school_id, role: requestedRole, active: 1 });
     await conn.commit();
-    res.json({ teacher_id: teacherId, full_name });
+    res.json({ teacher_id: teacherId, full_name, restored: false });
   } catch (err) {
     await conn.rollback();
     res.status(500).json({ error: err.message });
