@@ -1087,9 +1087,11 @@ router.post('/students/import', async (req, res) => {
 router.get('/teachers', async (req, res) => {
   const { school_id } = req.query;
   const limit = parseInt(req.query.limit) || 0;
-  let sql = 'SELECT t.*, s.school_name FROM teachers t JOIN schools s ON t.school_id = s.school_id';
+  // The admin Teachers list shows current staff only. Removed staff remain
+  // archived in the database so historical records and audit references survive.
+  let sql = 'SELECT t.*, s.school_name FROM teachers t JOIN schools s ON t.school_id = s.school_id WHERE t.active = 1';
   const params = [];
-  if (school_id) { sql += ' WHERE t.school_id = ?'; params.push(school_id); }
+  if (school_id) { sql += ' AND t.school_id = ?'; params.push(school_id); }
   sql += ' ORDER BY s.school_name, t.full_name';
   if (limit > 0) sql += ' LIMIT ' + limit;
   const [rows] = await req.db.execute(sql, params);
