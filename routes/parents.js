@@ -87,7 +87,7 @@ router.post('/request-otp', wrap(async (req, res) => {
     `INSERT INTO otp_sessions
       (session_id, phone, email, code, expires_at, verified, parent_account_id, school_id)
      VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE), FALSE, ?, ?)`,
-    [sessionId, account.canonical_parent_phone, email || null, code, account.parent_account_id, schoolId]
+    [sessionId, account.canonical_parent_phone, email || null, code, account.parent_account_id, schoolId || null]
   );
 
   try {
