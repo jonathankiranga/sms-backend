@@ -93,10 +93,24 @@ router.post('/verify-otp', wrap(async (req, res) => {
   const memberships = await findStaffMembershipsByContact(req.db, session);
   if (!memberships.length) return res.status(404).json({ error: 'No active school membership is linked to this verified contact' });
 
-  await req.db.execute(
-    'UPDATE otp_sessions SET verified = TRUE, expires_at = DATE_ADD(NOW(), INTERVAL 10 MINUTE) WHERE session_id = ?',
-    [sessionId]
-  );
+  // If this verified email maps to exactly one active staff membership,
+  // bind that unambiguous school and role immediately. Multiple memberships
+  // remain unbound until the user explicitly selects a school.
+  if (memberships.length === 1) {
+    const membership = memberships[0];
+    await req.db.execute(
+      `UPDATE otp_sessions
+       SET verified = TRUE, teacher_id = ?, school_id = ?, login_role = ?,
+           expires_at = DATE_ADD(NOW(), INTERVAL 4 HOUR)
+       WHERE session_id = ? AND verified = FALSE`,
+      [membership.teacher_id, membership.school_id, membership.role, sessionId]
+    );
+  } else {
+    await req.db.execute(
+      'UPDATE otp_sessions SET verified = TRUE, expires_at = DATE_ADD(NOW(), INTERVAL 10 MINUTE) WHERE session_id = ? AND verified = FALSE',
+      [sessionId]
+    );
+  }
 
   const schoolsById = new Map();
   for (const membership of memberships) {
@@ -125,15 +139,16 @@ router.post('/select-school', wrap(async (req, res) => {
   if (!sessionId || !schoolId) return res.status(400).json({ error: 'Verification session and school are required' });
 
   const [sessions] = await req.db.execute(
-    `SELECT phone, email FROM otp_sessions
+    `SELECT phone, email, teacher_id, school_id, login_role
+     FROM otp_sessions
      WHERE session_id = ? AND verified = TRUE AND expires_at > NOW()
-       AND (teacher_id = '' OR teacher_id IS NULL)
      LIMIT 1`,
     [sessionId]
   );
   if (!sessions.length) return res.status(401).json({ error: 'Your verification session has expired. Request a new OTP.' });
 
-  const memberships = await findStaffMembershipsByContact(req.db, sessions[0]);
+  const session = sessions[0];
+  const memberships = await findStaffMembershipsByContact(req.db, session);
   const schoolMemberships = memberships.filter(row => String(row.school_id) === schoolId);
   if (!schoolMemberships.length) return res.status(403).json({ error: 'This school is not linked to the verified account' });
   if (schoolMemberships.length > 1) {
@@ -141,19 +156,38 @@ router.post('/select-school', wrap(async (req, res) => {
   }
   const membership = schoolMemberships[0];
 
-  // Bind the verified OTP session to the exact school membership selected
-  // after email verification. resolveStaff() requires all three identity fields;
-  // setting only teacher_id leaves school_id/login_role empty and causes every
-  // school-scoped headteacher route (including terms/headteacher) to return 403.
-  const [sessionUpdate] = await req.db.execute(
+  // A session may already contain the teacher_id (legacy sessions or the
+  // single-membership fast path). Never let school selection change an
+  // identity that conflicts with the verified contact or an existing binding.
+  if ((session.teacher_id && session.teacher_id !== membership.teacher_id) ||
+      (session.school_id && session.school_id !== membership.school_id) ||
+      (session.login_role && session.login_role !== membership.role)) {
+    return res.status(409).json({ error: 'This verification session is already linked to a different staff membership. Request a new OTP.' });
+  }
+
+  // Complete any missing identity fields, or safely repeat the same selection.
+  await req.db.execute(
     `UPDATE otp_sessions
      SET teacher_id = ?, school_id = ?, login_role = ?,
          expires_at = DATE_ADD(NOW(), INTERVAL 4 HOUR)
-     WHERE session_id = ? AND verified = TRUE
-       AND (teacher_id = '' OR teacher_id IS NULL)`,
-    [membership.teacher_id, membership.school_id, membership.role, sessionId]
+     WHERE session_id = ? AND verified = TRUE AND expires_at > NOW()
+       AND (teacher_id = ? OR teacher_id = '' OR teacher_id IS NULL)
+       AND (school_id = ? OR school_id = '' OR school_id IS NULL)
+       AND (login_role = ? OR login_role = '' OR login_role IS NULL)`,
+    [membership.teacher_id, membership.school_id, membership.role, sessionId,
+     membership.teacher_id, membership.school_id, membership.role]
   );
-  if (!sessionUpdate.affectedRows) {
+
+  const [boundSessions] = await req.db.execute(
+    `SELECT teacher_id, school_id, login_role
+     FROM otp_sessions
+     WHERE session_id = ? AND verified = TRUE AND expires_at > NOW()
+     LIMIT 1`,
+    [sessionId]
+  );
+  const bound = boundSessions[0];
+  if (!bound || bound.teacher_id !== membership.teacher_id ||
+      bound.school_id !== membership.school_id || bound.login_role !== membership.role) {
     return res.status(409).json({ error: 'The school selection could not be applied to this verification session. Request a new OTP.' });
   }
 
