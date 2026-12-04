@@ -1083,7 +1083,7 @@ router.post('/:schoolId/terms/accept', async (req, res) => {
     if (!head) return;
 
     const termsModule = require('../terms/headteacher');
-    const { TERMS, renderHtml, renderText } = termsModule;
+    const { TERMS } = termsModule;
 
     // Ensure acceptance table exists (idempotent)
     await req.db.execute(`CREATE TABLE IF NOT EXISTS terms_acceptance (
