@@ -141,10 +141,21 @@ router.post('/select-school', wrap(async (req, res) => {
   }
   const membership = schoolMemberships[0];
 
-  await req.db.execute(
-    'UPDATE otp_sessions SET teacher_id = ?, expires_at = DATE_ADD(NOW(), INTERVAL 4 HOUR) WHERE session_id = ? AND verified = TRUE',
-    [membership.teacher_id, sessionId]
+  // Bind the verified OTP session to the exact school membership selected
+  // after email verification. resolveStaff() requires all three identity fields;
+  // setting only teacher_id leaves school_id/login_role empty and causes every
+  // school-scoped headteacher route (including terms/headteacher) to return 403.
+  const [sessionUpdate] = await req.db.execute(
+    `UPDATE otp_sessions
+     SET teacher_id = ?, school_id = ?, login_role = ?,
+         expires_at = DATE_ADD(NOW(), INTERVAL 4 HOUR)
+     WHERE session_id = ? AND verified = TRUE
+       AND (teacher_id = '' OR teacher_id IS NULL)`,
+    [membership.teacher_id, membership.school_id, membership.role, sessionId]
   );
+  if (!sessionUpdate.affectedRows) {
+    return res.status(409).json({ error: 'The school selection could not be applied to this verification session. Request a new OTP.' });
+  }
 
   let terms = null;
   if (membership.role === 'head') {
