@@ -89,8 +89,8 @@ const EMAIL_TEMPLATE_DEFAULTS = {
   point_of_contact: {
     label: 'Point of Contact Email',
     subject: 'Your school is now set up on Education APP — {{school_name}}',
-    html: '<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#263238;"><h2 style="color:#7B4F9B;">Education APP</h2><p>Hello {{contact_name}},</p><p>You have been recorded as the point of contact for <strong>{{school_name}}</strong>.</p><p><strong>School ID:</strong> {{school_id}}<br><strong>Head Teacher:</strong> {{headteacher_name}}<br><strong>Head Teacher email:</strong> {{headteacher_email}}</p><h3>School Portal Access</h3><p>Use the appropriate portal below:</p><ul><li><a href="{{admin_portal_url}}">Admin Portal</a> — {{admin_portal_url}}</li><li><a href="{{headteacher_portal_url}}">Headteacher Portal</a> — {{headteacher_portal_url}}</li><li><a href="{{teacher_portal_url}}">Teacher Portal</a> — {{teacher_portal_url}}</li><li><a href="{{parent_portal_url}}">Parent Portal</a> — {{parent_portal_url}}</li><li><a href="{{school_portal_url}}">School Portal</a> — {{school_portal_url}}</li></ul><p>OTP verification is delivered by email until the school has paying parents.</p><p>Regards,<br>Education APP Support<br>Smarternow Data Venture</p></div>',
-    text: 'Hello {{contact_name}},\n\nYou have been recorded as the point of contact for {{school_name}}.\nSchool ID: {{school_id}}\nHead Teacher: {{headteacher_name}}\nHead Teacher email: {{headteacher_email}}\nSchool Portal Access:\nAdmin Portal: {{admin_portal_url}}\nHeadteacher Portal: {{headteacher_portal_url}}\nTeacher Portal: {{teacher_portal_url}}\nParent Portal: {{parent_portal_url}}\nSchool Portal: {{school_portal_url}}\n\nOTP verification is delivered by email until the school has paying parents.\n\nEducation APP Support\nSmarternow Data Venture'
+    html: '<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#263238;"><h2 style="color:#7B4F9B;">Education APP</h2><p>Hello {{contact_name}},</p><p>You have been recorded as the point of contact for <strong>{{school_name}}</strong>.</p><p><strong>School ID:</strong> {{school_id}}<br><strong>Head Teacher:</strong> {{headteacher_name}}<br><strong>Head Teacher email:</strong> {{headteacher_email}}</p><h3>School Portal Access</h3><p>These links take you to the relevant portals. A link does not automatically create an account or grant access. Each person who needs portal access must first register/create their own account under the correct role (school administrator, headteacher, teacher, or parent), then sign in with that account. Use only the portal matching your assigned role.</p><ul><li><a href="{{headteacher_portal_url}}">Headteacher Portal</a> — {{headteacher_portal_url}}</li><li><a href="{{teacher_portal_url}}">Teacher Portal</a> — {{teacher_portal_url}}</li><li><a href="{{parent_portal_url}}">Parent Portal</a> — {{parent_portal_url}}</li><li><a href="{{school_portal_url}}">Basar</a> — {{school_portal_url}}</li></ul><p>OTP verification is delivered by email until the school has paying parents.</p><p>Regards,<br>Education APP Support<br>Smarternow Data Venture</p></div>',
+    text: 'Hello {{contact_name}},\n\nYou have been recorded as the point of contact for {{school_name}}.\nSchool ID: {{school_id}}\nHead Teacher: {{headteacher_name}}\nHead Teacher email: {{headteacher_email}}\nPortal access: These links do not automatically create an account or grant access. Each person who needs portal access must first register/create their own account under the correct role (school administrator, headteacher, teacher, or parent), then sign in with that account. Use only the portal matching your assigned role.\nHeadteacher Portal: {{headteacher_portal_url}}\nTeacher Portal: {{teacher_portal_url}}\nParent Portal: {{parent_portal_url}}\nBasar: {{school_portal_url}}\n\nOTP verification is delivered by email until the school has paying parents.\n\nEducation APP Support\nSmarternow Data Venture'
   }
 };
 
@@ -177,7 +177,6 @@ async function sendEmailTemplateTest(db, key, to) {
     otp_verification: { otp_code: '123456' },
     terms_acceptance: { product_name: 'Education APP', terms_version: 'test', terms_html: '<p>Sample accepted terms document.</p>', terms_text: 'Sample accepted terms document.' },
     point_of_contact: { contact_name: 'Sample Contact', school_name: 'Sample School', school_id: 'SCH-TEST', headteacher_name: 'Sample Head Teacher', headteacher_email: 'headteacher@example.com',
-      admin_portal_url: process.env.ADMIN_PORTAL_URL || 'https://admin.smarternowapps.co.ke/',
       headteacher_portal_url: process.env.HEADTEACHER_PORTAL_URL || 'https://headteacher.smarternowapps.co.ke/',
       teacher_portal_url: process.env.TEACHER_PORTAL_URL || 'https://teacher.smarternowapps.co.ke/',
       parent_portal_url: process.env.PARENT_PORTAL_URL || 'https://parent.smarternowapps.co.ke/',
@@ -196,7 +195,10 @@ async function sendPointOfContactEmail(db, details) {
       school_id: details.school_id,
       headteacher_name: details.headteacher_name,
       headteacher_email: details.headteacher_email || 'Not provided',
-      headteacher_portal_url: process.env.HEADTEACHER_PORTAL_URL || 'https://headteacher.smarternowapps.co.ke/'
+      headteacher_portal_url: process.env.HEADTEACHER_PORTAL_URL || 'https://headteacher.smarternowapps.co.ke/',
+      teacher_portal_url: process.env.TEACHER_PORTAL_URL || 'https://teacher.smarternowapps.co.ke/',
+      parent_portal_url: process.env.PARENT_PORTAL_URL || 'https://parent.smarternowapps.co.ke/',
+      school_portal_url: process.env.SCHOOL_PORTAL_URL || 'https://portal.smarternowapps.co.ke/'
     }
   });
 }
