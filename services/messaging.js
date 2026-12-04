@@ -71,75 +71,136 @@ async function sendOtp(phone, code) {
   return { provider: 'log', status: 'logged', phone, code };
 }
 
-// Email OTP support — sends via Resend HTTP API (SMTP is blocked on Render).
-// Requires RESEND_API_KEY env var. Falls back to console log for local dev.
-async function sendEmailOtp(email, code) {
-  const apiKey = process.env.RESEND_API_KEY;
-  const from = process.env.EMAIL_FROM || 'cbcSchool App <noreply@smarternowapps.co.ke>';
-
-  if (!apiKey) {
-    console.log(`[EMAIL][DEV] To ${email}: Your verification code is ${code}`);
-    return { provider: 'log', status: 'logged' };
+// System email templates are stored in app_settings so administrators can edit them
+// without changing authentication, acceptance, or school setup logic.
+const EMAIL_TEMPLATE_DEFAULTS = {
+  otp_verification: {
+    label: 'OTP Verification Email',
+    subject: 'Your Education APP verification code',
+    html: '<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;"><h2 style="color:#7B4F9B;">Education APP</h2><p>Your verification code is:</p><p style="font-size:32px;font-weight:bold;letter-spacing:8px;color:#333;">{{otp_code}}</p><p style="color:#777;">This code is valid for 5 minutes. Do not share it with anyone.</p><p style="font-size:12px;color:#aaa;">Powered by Smarternow Data Venture</p></div>',
+    text: 'Your Education APP verification code is {{otp_code}}. This code is valid for 5 minutes. Do not share it with anyone. Powered by Smarternow Data Venture.'
+  },
+  terms_acceptance: {
+    label: 'Terms & Conditions Acceptance Email',
+    subject: 'Accepted: Headteacher Terms & Conditions — {{product_name}} (v{{terms_version}})',
+    html: '{{terms_html}}',
+    text: '{{terms_text}}'
+  },
+  point_of_contact: {
+    label: 'Point of Contact Email',
+    subject: 'Your school is now set up on Education APP — {{school_name}}',
+    html: '<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#263238;"><h2 style="color:#7B4F9B;">Education APP</h2><p>Hello {{contact_name}},</p><p>You have been recorded as the point of contact for <strong>{{school_name}}</strong>.</p><p><strong>School ID:</strong> {{school_id}}<br><strong>Head Teacher:</strong> {{headteacher_name}}<br><strong>Head Teacher email:</strong> {{headteacher_email}}</p><h3>School Portal Access</h3><p>These links take you to the relevant portals. A link does not automatically create an account or grant access. Each person who needs portal access must first register/create their own account under the correct role (school administrator, headteacher, teacher, or parent), then sign in with that account. Use only the portal matching your assigned role.</p><ul><li><a href="{{headteacher_portal_url}}">Headteacher Portal</a> — {{headteacher_portal_url}}</li><li><a href="{{teacher_portal_url}}">Teacher Portal</a> — {{teacher_portal_url}}</li><li><a href="{{parent_portal_url}}">Parent Portal</a> — {{parent_portal_url}}</li><li><a href="{{school_portal_url}}">Basar</a> — {{school_portal_url}}</li></ul><p>OTP verification is delivered by email until the school has paying parents.</p><p>Regards,<br>Education APP Support<br>Smarternow Data Venture</p></div>',
+    text: 'Hello {{contact_name}},\n\nYou have been recorded as the point of contact for {{school_name}}.\nSchool ID: {{school_id}}\nHead Teacher: {{headteacher_name}}\nHead Teacher email: {{headteacher_email}}\nPortal access: These links do not automatically create an account or grant access. Each person who needs portal access must first register/create their own account under the correct role (school administrator, headteacher, teacher, or parent), then sign in with that account. Use only the portal matching your assigned role.\nHeadteacher Portal: {{headteacher_portal_url}}\nTeacher Portal: {{teacher_portal_url}}\nParent Portal: {{parent_portal_url}}\nBasar: {{school_portal_url}}\n\nOTP verification is delivered by email until the school has paying parents.\n\nEducation APP Support\nSmarternow Data Venture'
   }
+};
 
-  try {
-    const resp = await axios.post(
-      'https://api.resend.com/emails',
-      {
-        from,
-        to: [email],
-        subject: 'Your Education APP verification code',
-        html: `
-          <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;">
-            <h2 style="color:#7B4F9B;">Education APP</h2>
-            <p>Your verification code is:</p>
-            <p style="font-size:32px;font-weight:bold;letter-spacing:8px;color:#333;">${code}</p>
-            <p style="color:#777;">This code is valid for 5 minutes. Do not share it with anyone.</p>
-            <p style="font-size:12px;color:#aaa;">Powered by Smarternow Data Venture</p>
-          </div>
-        `
-      },
-      { headers: { Authorization: `Bearer ${apiKey}` }, timeout: 15000 }
-    );
-    console.log(`[EMAIL] OTP sent to ${email}: ${resp.data?.id || 'ok'}`);
-    return { provider: 'resend', status: 'sent', id: resp.data?.id };
-  } catch (err) {
-    const detail = err.response?.data?.message || err.message;
-    console.error(`[EMAIL] Resend failed for ${email}: ${detail}`);
-    console.log(`[EMAIL][DEV] To ${email}: Your verification code is ${code}`);
-    return { provider: 'resend', status: 'failed', error: detail };
-  }
+function escapeEmailValue(value) {
+  return String(value === undefined || value === null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-// Send the accepted Terms & Conditions copy to the headteacher, with a CC to the platform.
-// Uses Resend (SMTP is blocked on Render). Falls back to console log for local dev.
-async function sendTermsAcceptanceEmail({ to, cc, subject, html, text }) {
+function applyEmailTokens(template, values, htmlMode) {
+  return String(template || '').replace(/{{\s*([a-zA-Z0-9_]+)\s*}}/g, (match, key) => {
+    const value = values[key] === undefined || values[key] === null ? '' : values[key];
+    if (htmlMode && key === 'terms_html') return String(value);
+    return htmlMode ? escapeEmailValue(value) : String(value);
+  });
+}
+
+async function getEmailTemplate(db, key) {
+  const defaults = EMAIL_TEMPLATE_DEFAULTS[key];
+  if (!defaults) throw new Error('Unknown email template: ' + key);
+  const template = { ...defaults };
+  if (db) {
+    try {
+      const keys = ['subject', 'html', 'text'];
+      const [rows] = await db.execute(
+        'SELECT setting_key, setting_value FROM app_settings WHERE setting_key IN (?, ?, ?)',
+        keys.map(field => 'email_template_' + key + '_' + field)
+      );
+      for (const row of rows) {
+        const field = row.setting_key.slice(('email_template_' + key + '_').length);
+        if (keys.includes(field)) template[field] = row.setting_value;
+      }
+    } catch (err) {
+      console.warn('[EMAIL TEMPLATE] Using defaults because templates could not be loaded:', err.message);
+    }
+  }
+  return template;
+}
+
+async function sendConfiguredEmail({ db, key, to, cc, values, fallbackSubject, fallbackHtml, fallbackText }) {
   const apiKey = process.env.RESEND_API_KEY;
   const from = process.env.EMAIL_FROM || 'cbcSchool App <noreply@smarternowapps.co.ke>';
+  const template = await getEmailTemplate(db, key);
+  const subject = applyEmailTokens(template.subject || fallbackSubject || '', values || {}, false);
+  const html = applyEmailTokens(template.html || fallbackHtml || '', values || {}, true);
+  const text = applyEmailTokens(template.text || fallbackText || '', values || {}, false);
 
   if (!apiKey) {
     console.log('[EMAIL][DEV] To', to, 'CC', cc || '(none)', '| Subject:', subject);
     if (text) console.log(text.slice(0, 500));
     return { provider: 'log', status: 'logged' };
   }
-
   try {
-    const payload = { from, to: [to], subject };
+    const payload = { from, to: Array.isArray(to) ? to : [to], subject };
     if (cc) payload.cc = Array.isArray(cc) ? cc : [cc];
     if (html) payload.html = html;
     if (text) payload.text = text;
-
     const resp = await axios.post('https://api.resend.com/emails', payload, {
-      headers: { Authorization: `Bearer ${apiKey}` },
-      timeout: 15000
+      headers: { Authorization: 'Bearer ' + apiKey }, timeout: 15000
     });
-    console.log(`[EMAIL] Terms copy sent to ${to} (cc: ${cc || 'none'}): ${resp.data?.id || 'ok'}`);
+    console.log('[EMAIL] ' + key + ' sent to ' + (Array.isArray(to) ? to.join(',') : to) + ': ' + (resp.data?.id || 'ok'));
     return { provider: 'resend', status: 'sent', id: resp.data?.id };
   } catch (err) {
     const detail = err.response?.data?.message || err.message;
-    console.error(`[EMAIL] Resend failed for terms copy to ${to}: ${detail}`);
+    console.error('[EMAIL] Failed to send ' + key + ': ' + detail);
     return { provider: 'resend', status: 'failed', error: detail };
   }
+}
+
+async function sendEmailOtp(email, code, db) {
+  return sendConfiguredEmail({ db, key: 'otp_verification', to: email, values: { otp_code: code } });
+}
+
+async function sendTermsAcceptanceEmail({ db, to, cc, subject, html, text, productName, termsVersion }) {
+  return sendConfiguredEmail({
+    db, key: 'terms_acceptance', to, cc,
+    fallbackSubject: subject, fallbackHtml: '{{terms_html}}', fallbackText: '{{terms_text}}',
+    values: { terms_html: html || '', terms_text: text || '', product_name: productName || '', terms_version: termsVersion || '' }
+  });
+}
+
+async function sendEmailTemplateTest(db, key, to) {
+  const samples = {
+    otp_verification: { otp_code: '123456' },
+    terms_acceptance: { product_name: 'Education APP', terms_version: 'test', terms_html: '<p>Sample accepted terms document.</p>', terms_text: 'Sample accepted terms document.' },
+    point_of_contact: { contact_name: 'Sample Contact', school_name: 'Sample School', school_id: 'SCH-TEST', headteacher_name: 'Sample Head Teacher', headteacher_email: 'headteacher@example.com',
+      headteacher_portal_url: process.env.HEADTEACHER_PORTAL_URL || 'https://headteacher.smarternowapps.co.ke/',
+      teacher_portal_url: process.env.TEACHER_PORTAL_URL || 'https://teacher.smarternowapps.co.ke/',
+      parent_portal_url: process.env.PARENT_PORTAL_URL || 'https://parent.smarternowapps.co.ke/',
+      school_portal_url: process.env.SCHOOL_PORTAL_URL || 'https://portal.smarternowapps.co.ke/' }
+  };
+  if (!samples[key]) throw new Error('Unknown email template');
+  return sendConfiguredEmail({ db, key, to, values: samples[key] });
+}
+
+async function sendPointOfContactEmail(db, details) {
+  return sendConfiguredEmail({
+    db, key: 'point_of_contact', to: details.contact_email,
+    values: {
+      contact_name: details.contact_name,
+      school_name: details.school_name,
+      school_id: details.school_id,
+      headteacher_name: details.headteacher_name,
+      headteacher_email: details.headteacher_email || 'Not provided',
+      headteacher_portal_url: process.env.HEADTEACHER_PORTAL_URL || 'https://headteacher.smarternowapps.co.ke/',
+      teacher_portal_url: process.env.TEACHER_PORTAL_URL || 'https://teacher.smarternowapps.co.ke/',
+      parent_portal_url: process.env.PARENT_PORTAL_URL || 'https://parent.smarternowapps.co.ke/',
+      school_portal_url: process.env.SCHOOL_PORTAL_URL || 'https://portal.smarternowapps.co.ke/'
+    }
+  });
 }
 
 async function sendAssessmentAlert(parentPhone, studentName, subject, score, level) {
@@ -225,5 +286,6 @@ async function sendSms(phone, message, providerOverride) {
 module.exports = {
   sendAbsenceAlert, sendOtp, sendTemplate, sendSms, sendEmailOtp,
   sendAssessmentAlert, sendFeeReminder,
-  sendConsecutiveAbsenceAlert, sendBroadcast, sendTermsAcceptanceEmail
+  sendConsecutiveAbsenceAlert, sendBroadcast, sendTermsAcceptanceEmail, sendPointOfContactEmail,
+  EMAIL_TEMPLATE_DEFAULTS, getEmailTemplate, sendEmailTemplateTest
 };

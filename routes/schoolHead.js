@@ -1132,6 +1132,9 @@ router.post('/:schoolId/terms/accept', async (req, res) => {
         const messaging = require('../services/messaging');
         if (!messaging.sendTermsAcceptanceEmail) return null;
         return await messaging.sendTermsAcceptanceEmail({
+          db: req.db,
+          productName: TERMS.product_name,
+          termsVersion: TERMS.version,
           to: headteacher.email,
           cc,
           subject: `Accepted: Headteacher Terms & Conditions — ${TERMS.product_name} (v${TERMS.version})`,
@@ -1148,7 +1151,8 @@ router.post('/:schoolId/terms/accept', async (req, res) => {
       success: true,
       version: TERMS.version,
       accepted_at: new Date(),
-      email_sent: !emailResult || emailResult.status !== 'failed',
+      email_sent: Boolean(emailResult && emailResult.status === 'sent'),
+      email_status: emailResult ? emailResult.status : 'not_configured',
       email_receipt: emailResult && emailResult.id ? emailResult.id : undefined,
       emailed_to: headteacher.email,
       cc
