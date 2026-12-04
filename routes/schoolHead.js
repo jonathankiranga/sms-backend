@@ -1113,18 +1113,12 @@ router.post('/:schoolId/terms/accept', async (req, res) => {
     const headteacher = teacherRows[0] || {};
     const school = schoolRows[0] || {};
 
-    const replacements = {
-      PRODUCT: TERMS.product_name,
-      COMPANY: TERMS.company_name,
-      ENV: TERMS.environment,
-      SUPPORT_EMAIL: TERMS.support_email,
-      HEADTEACHER_NAME: headteacher.full_name || headteacher.email || 'School Head',
-      SCHOOL_NAME: school.school_name || 'your school',
-      ACCEPTED_AT: new Date().toLocaleString('en-GB', { dateStyle: 'long', timeStyle: 'short' })
-    };
-
-    const html = renderHtml(replacements);
-    const text = renderText(replacements);
+    const acceptanceEmail = termsModule.buildAcceptanceEmail({
+      headteacherName: headteacher.full_name || headteacher.email || 'School Head',
+      schoolName: school.school_name || 'your school',
+      acceptedAt: new Date().toLocaleString('en-GB', { dateStyle: 'long', timeStyle: 'short' })
+    });
+    const { html, text } = acceptanceEmail;
     const cc = (process.env.TERMS_ACCEPTANCE_CC || TERMS.support_email).split(',').map(e => e.trim()).filter(Boolean);
 
     const emailResult = await (async () => {
