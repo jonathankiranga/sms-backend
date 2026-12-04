@@ -728,12 +728,9 @@ router.get('/report/:student_id/:term', async (req, res) => {
 
 // POST /api/assessments/areas — create a learning area (headteacher only)
 router.post('/areas', async (req, res) => {
-  const { school_id, level_name, area_name, teacher_id } = req.body;
-  if (!school_id || !area_name || !teacher_id) return res.status(400).json({ error: 'school_id, area_name and teacher_id required' });
-
-  const [t] = await req.db.execute('SELECT teacher_id, role, school_id FROM teachers WHERE teacher_id = ?', [teacher_id]);
-  if (t.length === 0) return res.status(404).json({ error: 'Teacher not found' });
-  if (t[0].role !== 'head' || t[0].school_id !== school_id) return res.status(403).json({ error: 'Only the school head may create learning areas for this school' });
+  const { school_id, level_name, area_name } = req.body;
+  if (!school_id || !area_name) return res.status(400).json({ error: 'school_id and area_name required' });
+  if (!req.staff || req.staff.role !== 'head' || req.staff.school_id !== school_id) return res.status(403).json({ error: 'An active headteacher membership in this school is required' });
 
   const [r] = await req.db.execute('INSERT INTO learning_areas (school_id, level_name, area_name) VALUES (?, ?, ?)', [school_id, level_name || null, area_name]);
   res.json({ area_id: r.insertId, school_id, area_name, level_name: level_name || null });
@@ -741,17 +738,14 @@ router.post('/areas', async (req, res) => {
 
 // PUT /api/assessments/areas/:id — rename a learning area (headteacher only)
 router.put('/areas/:id', async (req, res) => {
-  const { area_name, level_name, teacher_id } = req.body;
-  if (!teacher_id) return res.status(400).json({ error: 'teacher_id required' });
+  const { area_name, level_name } = req.body;
   if (!area_name && level_name === undefined) return res.status(400).json({ error: 'Nothing to update' });
 
   const [areas] = await req.db.execute('SELECT area_id, school_id FROM learning_areas WHERE area_id = ?', [req.params.id]);
   if (areas.length === 0) return res.status(404).json({ error: 'Learning area not found' });
   const school_id = areas[0].school_id;
 
-  const [t] = await req.db.execute('SELECT teacher_id, role, school_id FROM teachers WHERE teacher_id = ?', [teacher_id]);
-  if (t.length === 0) return res.status(404).json({ error: 'Teacher not found' });
-  if (t[0].role !== 'head' || t[0].school_id !== school_id) return res.status(403).json({ error: 'Only the school head may update learning areas for this school' });
+  if (!req.staff || req.staff.role !== 'head' || req.staff.school_id !== school_id) return res.status(403).json({ error: 'An active headteacher membership in this school is required' });
 
   const fields = [], params = [];
   if (area_name)          { fields.push('area_name = ?');  params.push(area_name); }
@@ -764,16 +758,11 @@ router.put('/areas/:id', async (req, res) => {
 
 // DELETE /api/assessments/areas/:id — delete a learning area (headteacher only, blocks if in use)
 router.delete('/areas/:id', async (req, res) => {
-  const { teacher_id } = req.query;
-  if (!teacher_id) return res.status(400).json({ error: 'teacher_id required' });
-
   const [areas] = await req.db.execute('SELECT area_id, school_id, area_name FROM learning_areas WHERE area_id = ?', [req.params.id]);
   if (areas.length === 0) return res.status(404).json({ error: 'Learning area not found' });
   const school_id = areas[0].school_id;
 
-  const [t] = await req.db.execute('SELECT teacher_id, role, school_id FROM teachers WHERE teacher_id = ?', [teacher_id]);
-  if (t.length === 0) return res.status(404).json({ error: 'Teacher not found' });
-  if (t[0].role !== 'head' || t[0].school_id !== school_id) return res.status(403).json({ error: 'Only the school head may delete learning areas for this school' });
+  if (!req.staff || req.staff.role !== 'head' || req.staff.school_id !== school_id) return res.status(403).json({ error: 'An active headteacher membership in this school is required' });
 
   // Check if in use — sub_learning_areas, strands, or exam_results reference this area
   const [[subCount]]  = await req.db.execute('SELECT COUNT(*) AS n FROM sub_learning_areas WHERE area_id = ?', [req.params.id]);
