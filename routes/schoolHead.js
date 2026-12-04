@@ -1151,7 +1151,8 @@ router.post('/:schoolId/terms/accept', async (req, res) => {
       success: true,
       version: TERMS.version,
       accepted_at: new Date(),
-      email_sent: !emailResult || emailResult.status !== 'failed',
+      email_sent: Boolean(emailResult && emailResult.status === 'sent'),
+      email_status: emailResult ? emailResult.status : 'not_configured',
       email_receipt: emailResult && emailResult.id ? emailResult.id : undefined,
       emailed_to: headteacher.email,
       cc
