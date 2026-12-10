@@ -1092,7 +1092,10 @@ router.get('/parents', async (req, res) => {
 
 router.put('/parents/:id/contact', async (req, res) => {
   const accountId = Number(req.params.id);
-  const email = String(req.body.email || '').trim().toLowerCase();
+  if (req.body.email === undefined || req.body.email === null) {
+    return res.status(400).json({ error: 'email is required. Send an empty string to remove the email address.' });
+  }
+  const email = String(req.body.email).trim().toLowerCase();
   if (!Number.isSafeInteger(accountId) || accountId <= 0) {
     return res.status(400).json({ error: 'Invalid parent account.' });
   }
