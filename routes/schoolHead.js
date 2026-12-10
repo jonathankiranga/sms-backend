@@ -846,6 +846,23 @@ router.put('/:schoolId/students/:studentId', async (req, res) => {
 
       const parentAccountId = linked[0].parent_account_id;
       if (email) {
+        const [owners] = await conn.execute(
+          `SELECT parent_account_id FROM parent_account_contacts
+           WHERE contact_type = 'email' AND LOWER(TRIM(contact_value)) = ?
+             AND parent_account_id <> ? LIMIT 1`,
+          [email, parentAccountId]
+        );
+        if (owners.length) {
+          await conn.rollback();
+          return res.status(409).json({ error: 'This email is already registered to another parent account.' });
+        }
+      }
+
+      await conn.execute(
+        'UPDATE parent_profiles SET email = ? WHERE parent_account_id = ?',
+        [email || null, parentAccountId]
+      );
+      if (email) {
         const [existingContact] = await conn.execute(
           `SELECT contact_id FROM parent_account_contacts
            WHERE parent_account_id = ? AND contact_type = 'email'
