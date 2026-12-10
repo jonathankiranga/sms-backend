@@ -822,7 +822,7 @@ router.put('/:schoolId/students/:studentId', async (req, res) => {
 
     if (guardian_email !== undefined) {
       const email = String(guardian_email || '').trim().toLowerCase();
-      if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         await conn.rollback();
         return res.status(400).json({ error: 'Enter a valid parent email address.' });
       }
@@ -846,35 +846,32 @@ router.put('/:schoolId/students/:studentId', async (req, res) => {
 
       const parentAccountId = linked[0].parent_account_id;
       if (email) {
-        const [owners] = await conn.execute(
-          `SELECT parent_account_id FROM parent_account_contacts
-           WHERE contact_type = 'email' AND LOWER(TRIM(contact_value)) = ?
-             AND parent_account_id <> ? LIMIT 1`,
-          [email, parentAccountId]
+        const [existingContact] = await conn.execute(
+          `SELECT contact_id FROM parent_account_contacts
+           WHERE parent_account_id = ? AND contact_type = 'email'
+           ORDER BY is_primary DESC, contact_id LIMIT 1 FOR UPDATE`,
+          [parentAccountId]
         );
-        if (owners.length) {
-          await conn.rollback();
-          return res.status(409).json({ error: 'This email is already registered to another parent account.' });
+        if (existingContact.length) {
+          await conn.execute(
+            `UPDATE parent_account_contacts
+             SET contact_value = ?, is_primary = 1, verified_at = NULL
+             WHERE contact_id = ?`,
+            [email, existingContact[0].contact_id]
+          );
+          await conn.execute(
+            `DELETE FROM parent_account_contacts
+             WHERE parent_account_id = ? AND contact_type = 'email' AND contact_id <> ?`,
+            [parentAccountId, existingContact[0].contact_id]
+          );
+        } else {
+          await conn.execute(
+            `INSERT INTO parent_account_contacts
+               (parent_account_id, contact_type, contact_value, is_primary, verified_at)
+             VALUES (?, 'email', ?, 1, NULL)`,
+            [parentAccountId, email]
+          );
         }
-      }
-
-      await conn.execute(
-        'UPDATE parent_profiles SET email = ? WHERE parent_account_id = ?',
-        [email || null, parentAccountId]
-      );
-      if (email) {
-        await conn.execute(
-          `INSERT INTO parent_account_contacts
-             (parent_account_id, contact_type, contact_value, is_primary, verified_at)
-           VALUES (?, 'email', ?, 1, NULL)
-           ON DUPLICATE KEY UPDATE is_primary = 1`,
-          [parentAccountId, email]
-        );
-        await conn.execute(
-          `DELETE FROM parent_account_contacts
-           WHERE parent_account_id = ? AND contact_type = 'email' AND contact_value <> ?`,
-          [parentAccountId, email]
-        );
       } else {
         await conn.execute(
           "DELETE FROM parent_account_contacts WHERE parent_account_id = ? AND contact_type = 'email'",
