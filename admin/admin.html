@@ -189,6 +189,7 @@ tbody tr:hover{background:var(--hover)}
           <div class="nav-item" data-section="schools"><span class="icon">&#x1F3EB;</span><span>Schools</span></div>
           <div class="nav-item" data-section="classes"><span class="icon">&#x1F4DA;</span><span>Classes</span></div>
           <div class="nav-item" data-section="students"><span class="icon">&#x1F393;</span><span>Students</span></div>
+          <div class="nav-item" data-section="parents"><span class="icon">&#x1F46A;</span><span>Parents &amp; Contacts</span></div>
           <div class="nav-item" data-section="teachers"><span class="icon">&#x1F469;&#x200D;&#x1F3EB;</span><span>Teachers &amp; Bursars</span></div>
         </div>
       </div>
@@ -377,6 +378,7 @@ function loadSection(name) {
     schools: ['Schools', 'Manage schools'],
     classes: ['Classes', 'Manage classes'],
     students: ['Students', 'Manage students'],
+    parents: ['Parents & Contacts', 'Manage parent contact details and email verification'],
     teachers: ['Teachers', 'Manage teachers'],
     fees: ['Fee Structures', 'Manage fee items'],
     revenue: ['Revenue', 'Payments & earnings'],
@@ -636,6 +638,87 @@ function deleteClass(id) {
   api('/classes/' + id, { method: 'DELETE' })
     .then(function() { renderClasses(); showMsg('classes-msg', 'Deleted', true); })
     .catch(function(e) { showMsg('classes-msg', e.message, false); });
+}
+
+// === PARENTS & CONTACTS ===
+var parentsData = [];
+
+function renderParents() {
+  var el = document.getElementById('content');
+  el.innerHTML = '<div style="text-align:center;padding:40px">Loading parent contacts...</div>';
+  api('/parents').then(function(data) {
+    parentsData = data.parents || [];
+    renderParentsTable();
+  }).catch(function(e) {
+    el.innerHTML = '<div class="msg error">' + e.message + '</div>';
+  });
+}
+
+function renderParentsTable(filter) {
+  filter = (filter || '').toLowerCase();
+  var rows = parentsData.filter(function(p) {
+    return !filter ||
+      (p.parent_name || p.account_name || '').toLowerCase().indexOf(filter) >= 0 ||
+      (p.parent_phone || '').toLowerCase().indexOf(filter) >= 0 ||
+      (p.email || '').toLowerCase().indexOf(filter) >= 0 ||
+      (p.student_names || '').toLowerCase().indexOf(filter) >= 0 ||
+      (p.school_names || '').toLowerCase().indexOf(filter) >= 0;
+  });
+  var el = document.getElementById('content');
+  el.innerHTML =
+    '<div id="parents-msg" class="msg"></div>' +
+    '<div class="table-toolbar"><div class="left">' +
+      '<input placeholder="Search parent, phone, email or student..." onkeyup="renderParentsTable(this.value)">' +
+    '</div><span class="text-muted">' + rows.length + ' parent account' + (rows.length === 1 ? '' : 's') + '</span></div>' +
+    (rows.length ? '<div class="table-wrap"><table><thead><tr><th>Parent</th><th>Phone</th><th>Email</th><th>Email status</th><th>Linked students</th><th>Schools</th><th>Actions</th></tr></thead><tbody>' +
+      rows.map(function(p) {
+        var verified = p.email_verified_at
+          ? '<span class="badge" style="background:#E8F5E9;color:#2E7D32">Verified</span>'
+          : (p.email ? '<span class="badge" style="background:#FFF3E0;color:#9A3412">Not verified</span>' : '<span class="text-muted">Not provided</span>');
+        var name = p.parent_name || p.account_name || 'Parent';
+        return '<tr><td><b>' + escapeHtml(name) + '</b><div class="text-muted" style="font-size:11px">Account #' + p.parent_account_id + '</div></td>' +
+          '<td style="font-family:monospace;font-size:12px">' + escapeHtml(p.parent_phone || '') + '</td>' +
+          '<td>' + escapeHtml(p.email || '—') + '</td><td>' + verified + '</td>' +
+          '<td>' + Number(p.child_count || 0) + '<div class="text-muted" style="font-size:11px">' + escapeHtml(p.student_names || '') + '</div></td>' +
+          '<td class="text-muted">' + escapeHtml(p.school_names || '') + '</td>' +
+          '<td><button class="btn-add-sm" onclick="editParentContact(' + Number(p.parent_account_id) + ')">Manage Email</button></td></tr>';
+      }).join('') +
+    '</tbody></table></div>' : '<div class="empty">No parent accounts found.</div>');
+}
+
+function escapeHtml(value) {
+  return String(value === undefined || value === null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function editParentContact(accountId) {
+  var p = parentsData.find(function(row) { return Number(row.parent_account_id) === Number(accountId); });
+  if (!p) return;
+  var currentEmail = p.email || '';
+  openModal('Parent Contact — ' + (p.parent_name || p.account_name || p.parent_phone),
+    '<div class="hint" style="margin-bottom:12px">Parent phone: <b>' + escapeHtml(p.parent_phone || '') + '</b><br>Linked students: ' + escapeHtml(p.student_names || 'None') + '</div>' +
+    '<label>Parent email address</label><input id="f-parent-email" type="email" value="' + escapeHtml(currentEmail) + '" placeholder="parent@example.com">' +
+    '<p class="text-muted" style="font-size:12px;margin-top:8px">Saving a new or changed email does not verify it. The parent must complete email OTP verification before using it to sign in.</p>',
+    function() {
+      var email = document.getElementById('f-parent-email').value.trim();
+      if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+        alert('Enter a valid email address.');
+        return;
+      }
+      api('/parents/' + encodeURIComponent(accountId) + '/contact', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email })
+      }).then(function(result) {
+        closeModal();
+        renderParents();
+        showMsg('parents-msg', result.message || 'Parent contact updated.', true);
+      }).catch(function(e) {
+        showMsg('parents-msg', e.message, false);
+      });
+    }
+  );
 }
 
 // === STUDENTS ===
