@@ -217,6 +217,13 @@ async function sendEmailTemplateTest(db, key, to) {
     };
   } else if (key === 'otp_verification') {
     values = { otp_code: '123456' };
+  } else if (key === 'portal_access') {
+    values = {
+      recipient_name: 'Sample Parent',
+      role_label: 'Parent',
+      school_label: ' for Sample School',
+      portal_url: 'https://parent.smarternowapps.co.ke/'
+    };
   } else if (key === 'point_of_contact') {
     values = {
       contact_name: 'Sample Contact',
