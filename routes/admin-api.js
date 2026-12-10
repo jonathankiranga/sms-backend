@@ -1140,9 +1140,10 @@ router.put('/parents/:id/contact', async (req, res) => {
            verified_at = IF(LOWER(TRIM(contact_value)) = VALUES(contact_value), verified_at, NULL)`,
         [accountId, email]
       );
-      // Keep the current email contact primary; do not silently retain stale alternatives.
+      // Remove superseded email addresses: parent OTP lookup accepts registered contacts,
+      // so leaving an old address attached would leave it usable for sign-in.
       await conn.execute(
-        `UPDATE parent_account_contacts SET is_primary = 0
+        `DELETE FROM parent_account_contacts
          WHERE parent_account_id = ? AND contact_type = 'email' AND contact_value <> ?`,
         [accountId, email]
       );
