@@ -458,12 +458,43 @@ router.put('/:schoolId/classes/:classId', async (req, res) => {
   res.json(saved[0]);
 });
 
-// Delete a class — only headteacher
+// Delete a class — only headteacher. Preserve exam history and report
+// referential-integrity conflicts as a controlled client response.
 router.delete('/:schoolId/classes/:classId', async (req, res) => {
   const head = await requireSchoolManager(req, res);
   if (!head) return;
-  await req.db.execute('DELETE FROM classes WHERE class_id = ? AND school_id = ?', [req.params.classId, req.params.schoolId]);
-  res.json({ deleted: true });
+
+  try {
+    const [classes] = await req.db.execute(
+      'SELECT class_id FROM classes WHERE class_id = ? AND school_id = ? LIMIT 1',
+      [req.params.classId, req.params.schoolId]
+    );
+    if (!classes.length) return res.status(404).json({ error: 'Class not found in this school.' });
+
+    const [examSessions] = await req.db.execute(
+      'SELECT COUNT(*) AS total FROM exam_sessions WHERE class_id = ?',
+      [req.params.classId]
+    );
+    if (Number(examSessions[0].total) > 0) {
+      return res.status(409).json({
+        error: 'This class cannot be deleted because it has exam sessions. Keep the class to preserve its examination history.'
+      });
+    }
+
+    await req.db.execute(
+      'DELETE FROM classes WHERE class_id = ? AND school_id = ?',
+      [req.params.classId, req.params.schoolId]
+    );
+    return res.json({ deleted: true });
+  } catch (err) {
+    if (err && err.code === 'ER_ROW_IS_REFERENCED_2') {
+      return res.status(409).json({
+        error: 'This class is already used by existing school records and cannot be deleted. Preserve those records and deactivate or rename the class instead.'
+      });
+    }
+    console.error('[SCHOOL HEAD DELETE CLASS]', err);
+    return res.status(500).json({ error: 'Unable to delete this class.' });
+  }
 });
 
 // List streams for the school
