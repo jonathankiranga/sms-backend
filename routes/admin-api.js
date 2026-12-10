@@ -1095,7 +1095,7 @@ router.put('/parents/:id/contact', async (req, res) => {
   if (!Number.isSafeInteger(accountId) || accountId <= 0) {
     return res.status(400).json({ error: 'Invalid parent account.' });
   }
-  if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return res.status(400).json({ error: 'Enter a valid email address.' });
   }
 
