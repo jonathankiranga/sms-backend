@@ -123,6 +123,161 @@ router.get('/:schoolId/parents', async (req, res) => {
   }
 });
 
+// Manage the students associated with a parent account in this school.
+router.get('/:schoolId/parents/:parentAccountId/students', async (req, res) => {
+  const manager = await requireSchoolManager(req, res);
+  if (!manager) return;
+  const accountId = Number(req.params.parentAccountId);
+  if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+    return res.status(400).json({ error: 'Invalid parent account.' });
+  }
+  try {
+    const [accounts] = await req.db.execute(
+      'SELECT parent_account_id FROM parent_accounts WHERE parent_account_id = ? LIMIT 1',
+      [accountId]
+    );
+    if (!accounts.length) return res.status(404).json({ error: 'Parent account not found.' });
+    const [rows] = await req.db.execute(
+      `SELECT r.relationship_id, r.student_id, st.full_name AS student_name,
+              st.admission_number, st.enrollment_status, c.class_name,
+              r.relationship_type, r.is_primary, r.can_view_results,
+              r.can_view_fees, r.status
+       FROM parent_student_relationships r
+       JOIN students st ON st.student_id = r.student_id AND st.school_id = r.school_id
+       LEFT JOIN classes c ON c.class_id = st.class_id
+       WHERE r.parent_account_id = ? AND r.school_id = ?
+       ORDER BY r.status = 'active' DESC, st.full_name`,
+      [accountId, req.params.schoolId]
+    );
+    res.json({ students: rows });
+  } catch (err) {
+    console.error('[SCHOOL HEAD PARENT STUDENTS]', err.message);
+    res.status(500).json({ error: 'Unable to load this parent’s student relationships.' });
+  }
+});
+
+// Link an existing student to an existing parent account. No parent account is created here.
+router.post('/:schoolId/parents/:parentAccountId/students', async (req, res) => {
+  const manager = await requireSchoolManager(req, res);
+  if (!manager) return;
+  const accountId = Number(req.params.parentAccountId);
+  const studentId = String(req.body.student_id || '').trim();
+  const relationshipType = String(req.body.relationship_type || 'Parent/Guardian').trim();
+  const isPrimary = req.body.is_primary === true || req.body.is_primary === 1 ? 1 : 0;
+  const canViewResults = req.body.can_view_results === false || req.body.can_view_results === 0 ? 0 : 1;
+  const canViewFees = req.body.can_view_fees === false || req.body.can_view_fees === 0 ? 0 : 1;
+  if (!Number.isSafeInteger(accountId) || accountId <= 0 || !studentId) {
+    return res.status(400).json({ error: 'A valid parent account and student_id are required.' });
+  }
+  if (!['Parent/Guardian', 'Mother', 'Father', 'Guardian', 'Grandparent', 'Other'].includes(relationshipType)) {
+    return res.status(400).json({ error: 'Invalid relationship type.' });
+  }
+
+  const conn = await req.db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [parents] = await conn.execute(
+      'SELECT parent_account_id, canonical_parent_phone FROM parent_accounts WHERE parent_account_id = ? LIMIT 1 FOR UPDATE',
+      [accountId]
+    );
+    if (!parents.length) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Parent account not found.' });
+    }
+    const [students] = await conn.execute(
+      'SELECT student_id FROM students WHERE student_id = ? AND school_id = ? LIMIT 1 FOR UPDATE',
+      [studentId, req.params.schoolId]
+    );
+    if (!students.length) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Student not found in this school.' });
+    }
+
+    if (isPrimary) {
+      await conn.execute(
+        'UPDATE parent_student_relationships SET is_primary = 0 WHERE student_id = ? AND school_id = ?',
+        [studentId, req.params.schoolId]
+      );
+    }
+    await conn.execute(
+      `INSERT INTO parent_student_relationships
+         (parent_account_id, student_id, school_id, relationship_type, is_primary,
+          can_view_results, can_view_fees, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'active')
+       ON DUPLICATE KEY UPDATE
+         school_id = VALUES(school_id), relationship_type = VALUES(relationship_type),
+         is_primary = VALUES(is_primary), can_view_results = VALUES(can_view_results),
+         can_view_fees = VALUES(can_view_fees), status = 'active'`,
+      [accountId, studentId, req.params.schoolId, relationshipType, isPrimary, canViewResults, canViewFees]
+    );
+    const parentPhone = parents[0].canonical_parent_phone;
+    if (parentPhone) {
+      await conn.execute(
+        'INSERT IGNORE INTO student_parent_map (student_id, parent_phone) VALUES (?, ?)',
+        [studentId, parentPhone]
+      );
+    }
+    await conn.commit();
+    return res.json({ linked: true, parent_account_id: accountId, student_id: studentId });
+  } catch (err) {
+    await conn.rollback();
+    console.error('[SCHOOL HEAD LINK PARENT STUDENT]', err.message);
+    return res.status(500).json({ error: 'Unable to link this student to the parent.' });
+  } finally {
+    conn.release();
+  }
+});
+
+// Deactivate the relationship without deleting the parent, student or relationship history.
+router.delete('/:schoolId/parents/:parentAccountId/students/:studentId', async (req, res) => {
+  const manager = await requireSchoolManager(req, res);
+  if (!manager) return;
+  const accountId = Number(req.params.parentAccountId);
+  const studentId = String(req.params.studentId || '').trim();
+  if (!Number.isSafeInteger(accountId) || accountId <= 0 || !studentId) {
+    return res.status(400).json({ error: 'Invalid parent account or student.' });
+  }
+
+  const conn = await req.db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [rows] = await conn.execute(
+      `SELECT pa.canonical_parent_phone
+       FROM parent_accounts pa
+       JOIN parent_student_relationships r ON r.parent_account_id = pa.parent_account_id
+       WHERE pa.parent_account_id = ? AND r.student_id = ? AND r.school_id = ?
+       LIMIT 1 FOR UPDATE`,
+      [accountId, studentId, req.params.schoolId]
+    );
+    if (!rows.length) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Parent–student relationship not found in this school.' });
+    }
+    await conn.execute(
+      `UPDATE parent_student_relationships
+       SET status = 'inactive', is_primary = 0
+       WHERE parent_account_id = ? AND student_id = ? AND school_id = ?`,
+      [accountId, studentId, req.params.schoolId]
+    );
+    // The legacy phone-based Parent Portal still reads this mapping. Remove only
+    // this account's phone mapping so a deactivated relationship cannot retain access.
+    if (rows[0].canonical_parent_phone) {
+      await conn.execute(
+        'DELETE FROM student_parent_map WHERE student_id = ? AND parent_phone = ?',
+        [studentId, rows[0].canonical_parent_phone]
+      );
+    }
+    await conn.commit();
+    return res.json({ deactivated: true, student_id: studentId });
+  } catch (err) {
+    await conn.rollback();
+    console.error('[SCHOOL HEAD UNLINK PARENT STUDENT]', err.message);
+    return res.status(500).json({ error: 'Unable to deactivate this parent–student relationship.' });
+  } finally {
+    conn.release();
+  }
+});
+
 // Update a parent's email address. The parent must still verify it through OTP.
 router.put('/:schoolId/parents/:parentAccountId/contact', async (req, res) => {
   const head = await requireSchoolManager(req, res);
