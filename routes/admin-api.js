@@ -1073,6 +1073,7 @@ router.get('/parents', async (req, res) => {
             GROUP_CONCAT(DISTINCT sc.school_name ORDER BY sc.school_name SEPARATOR ', ') AS school_names
      FROM parent_accounts pa
      JOIN parent_profiles pp ON pp.parent_account_id = pa.parent_account_id
+       AND pp.parent_phone = pa.canonical_parent_phone
      LEFT JOIN parent_student_relationships r
        ON r.parent_account_id = pa.parent_account_id AND r.status = 'active'
      LEFT JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
@@ -1173,6 +1174,87 @@ router.put('/parents/:id/contact', async (req, res) => {
     res.status(500).json({ error: err.message });
   } finally {
     conn.release();
+  }
+});
+
+// POST /admin/api/portal-access/send
+// Send the existing role-specific portal URL to an already registered contact.
+// Sending a link never creates a user or grants school membership.
+router.post('/portal-access/send', async (req, res) => {
+  const recipientType = String(req.body.recipient_type || '').trim().toLowerCase();
+  const portalMap = {
+    parent: 'https://parent.smarternowapps.co.ke/',
+    teacher: 'https://teacher.smarternowapps.co.ke/',
+    head: 'https://principle.smarternowapps.co.ke/',
+    bursar: 'https://bazar.smarternowapps.co.ke/',
+    school_admin: 'https://bazar.smarternowapps.co.ke/'
+  };
+  if (!Object.prototype.hasOwnProperty.call(portalMap, recipientType)) {
+    return res.status(400).json({ error: 'Select a valid portal role.' });
+  }
+
+  try {
+    let recipient;
+    let recipientName;
+    let schoolName = '';
+    if (recipientType === 'parent') {
+      const accountId = Number(req.body.parent_account_id);
+      if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+        return res.status(400).json({ error: 'A valid parent account is required.' });
+      }
+      const [rows] = await req.db.execute(
+        `SELECT COALESCE(NULLIF(pp.full_name, ''), NULLIF(pa.full_name, ''), 'Parent') AS full_name,
+                COALESCE(
+                  (SELECT c.contact_value FROM parent_account_contacts c
+                   WHERE c.parent_account_id = pa.parent_account_id AND c.contact_type = 'email'
+                   ORDER BY c.is_primary DESC, c.contact_id LIMIT 1),
+                  pp.email
+                ) AS email
+         FROM parent_accounts pa
+         JOIN parent_profiles pp ON pp.parent_account_id = pa.parent_account_id
+           AND pp.parent_phone = pa.canonical_parent_phone
+         WHERE pa.parent_account_id = ? LIMIT 1`,
+        [accountId]
+      );
+      if (!rows.length) return res.status(404).json({ error: 'Parent account not found.' });
+      recipient = String(rows[0].email || '').trim().toLowerCase();
+      recipientName = rows[0].full_name;
+      if (!recipient) return res.status(409).json({ error: 'This parent has no email address. Add one under Parents & Contacts first.' });
+    } else {
+      const teacherId = String(req.body.teacher_id || '').trim();
+      if (!teacherId) return res.status(400).json({ error: 'A teacher record is required.' });
+      const [rows] = await req.db.execute(
+        `SELECT t.full_name, t.email, t.role, t.active, s.school_name
+         FROM teachers t JOIN schools s ON s.school_id = t.school_id
+         WHERE t.teacher_id = ? LIMIT 1`,
+        [teacherId]
+      );
+      if (!rows.length) return res.status(404).json({ error: 'Staff record not found.' });
+      if (rows[0].role !== recipientType) {
+        return res.status(409).json({ error: 'The selected staff record does not have the requested portal role.' });
+      }
+      if (Number(rows[0].active) !== 1) return res.status(409).json({ error: 'Archived staff cannot be sent portal access links.' });
+      recipient = String(rows[0].email || '').trim().toLowerCase();
+      recipientName = rows[0].full_name;
+      schoolName = rows[0].school_name || '';
+      if (!recipient) return res.status(409).json({ error: 'This staff member has no registered email address. Edit the staff record first.' });
+    }
+
+    const result = await require('../services/messaging').sendPortalAccessEmail({
+      db: req.db,
+      to: recipient,
+      recipientName,
+      role: recipientType,
+      schoolName,
+      portalUrl: portalMap[recipientType]
+    });
+    if (!result || result.status !== 'sent') {
+      return res.status(502).json({ error: result && result.error ? result.error : 'Email delivery was not confirmed.' });
+    }
+    return res.json({ sent: true, recipient, role: recipientType });
+  } catch (err) {
+    console.error('[ADMIN PORTAL ACCESS EMAIL]', err.message);
+    return res.status(500).json({ error: err.message || 'Unable to send portal access email.' });
   }
 });
 
