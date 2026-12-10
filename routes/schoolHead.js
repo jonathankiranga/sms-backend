@@ -4,7 +4,7 @@ const router = express.Router();
 const { verifyToken } = require('../lib/auth');
 const { generateUniqueId, nextTeacherId } = require('../lib/ids');
 const { readSession, resolveStaff } = require('../lib/staffAuth');
-const { ensureStaffIdentity, syncTeacherIdentity } = require('../lib/identity');
+const { ensureStaffIdentity, syncTeacherIdentity, normalizePhone } = require('../lib/identity');
 
 async function requireHead(req, res) {
   const session = await readSession(req);
@@ -508,26 +508,81 @@ router.post('/:schoolId/students', async (req, res) => {
   const { student_id, full_name, class_id, parent_phone, parent_name } = req.body;
   if (!full_name || !class_id) return res.status(400).json({ error: 'full_name, class_id required' });
 
-  // Verify class belongs to this school
-  const [c] = await req.db.execute('SELECT class_id FROM classes WHERE class_id = ? AND school_id = ?', [class_id, req.params.schoolId]);
-  if (c.length === 0) return res.status(400).json({ error: 'Class not found for this school' });
+  const [classes] = await req.db.execute(
+    'SELECT class_id FROM classes WHERE class_id = ? AND school_id = ?',
+    [class_id, req.params.schoolId]
+  );
+  if (!classes.length) return res.status(400).json({ error: 'Class not found for this school' });
 
-  // Auto-generate student_id if not provided
-  let finalStudentId = student_id;
-  if (!finalStudentId) {
-    finalStudentId = await generateUniqueId(req.db, 'STU', 'students', 'student_id');
-  }
-
+  const finalStudentId = student_id || await generateUniqueId(req.db, 'STU', 'students', 'student_id');
+  const normalizedParentPhone = normalizePhone(parent_phone);
+  const conn = await req.db.getConnection();
   try {
-    await req.db.execute('INSERT INTO students (student_id, full_name, class_id, school_id) VALUES (?, ?, ?, ?)', [finalStudentId, full_name, class_id, req.params.schoolId]);
-    if (parent_phone) {
-      await req.db.execute('INSERT INTO parent_profiles (parent_phone, full_name, is_premium) VALUES (?, ?, FALSE) ON DUPLICATE KEY UPDATE full_name = COALESCE(NULLIF(?, \'\'), full_name)', [parent_phone, parent_name || null, parent_name || null]);
-      await req.db.execute('INSERT IGNORE INTO student_parent_map (student_id, parent_phone) VALUES (?, ?)', [finalStudentId, parent_phone]);
+    await conn.beginTransaction();
+    await conn.execute(
+      'INSERT INTO students (student_id, full_name, class_id, school_id) VALUES (?, ?, ?, ?)',
+      [finalStudentId, full_name, class_id, req.params.schoolId]
+    );
+
+    if (normalizedParentPhone) {
+      // Create or reuse the global parent identity. The phone may already belong
+      // to an account originally created through the parent national-ID import.
+      await conn.execute(
+        `INSERT IGNORE INTO parent_accounts (identity_key, canonical_parent_phone, full_name)
+         VALUES (?, ?, ?)`,
+        ['phone:' + normalizedParentPhone, normalizedParentPhone, parent_name || null]
+      );
+      const [accounts] = await conn.execute(
+        'SELECT parent_account_id FROM parent_accounts WHERE canonical_parent_phone = ? LIMIT 1 FOR UPDATE',
+        [normalizedParentPhone]
+      );
+      if (!accounts.length) throw new Error('Unable to create or locate the parent account.');
+      const parentAccountId = accounts[0].parent_account_id;
+
+      await conn.execute(
+        `INSERT INTO parent_profiles (parent_phone, full_name, is_premium, parent_account_id)
+         VALUES (?, ?, FALSE, ?)
+         ON DUPLICATE KEY UPDATE
+           full_name = COALESCE(NULLIF(VALUES(full_name), ''), full_name),
+           parent_account_id = IF(parent_account_id IS NULL OR parent_account_id = VALUES(parent_account_id), VALUES(parent_account_id), parent_account_id)`,
+        [normalizedParentPhone, parent_name || null, parentAccountId]
+      );
+      const [profiles] = await conn.execute(
+        'SELECT parent_account_id FROM parent_profiles WHERE parent_phone = ? LIMIT 1 FOR UPDATE',
+        [normalizedParentPhone]
+      );
+      if (!profiles.length || Number(profiles[0].parent_account_id) !== Number(parentAccountId)) {
+        throw new Error('This phone number is already linked to a different parent profile.');
+      }
+
+      await conn.execute(
+        `INSERT IGNORE INTO parent_account_contacts
+           (parent_account_id, contact_type, contact_value, is_primary, verified_at)
+         VALUES (?, 'phone', ?, 1, NULL)`,
+        [parentAccountId, normalizedParentPhone]
+      );
+      await conn.execute(
+        'INSERT IGNORE INTO student_parent_map (student_id, parent_phone) VALUES (?, ?)',
+        [finalStudentId, normalizedParentPhone]
+      );
+      await conn.execute(
+        `INSERT INTO parent_student_relationships
+           (parent_account_id, student_id, school_id, relationship_type, status)
+         VALUES (?, ?, ?, 'Parent/Guardian', 'active')
+         ON DUPLICATE KEY UPDATE school_id = VALUES(school_id), status = 'active'`,
+        [parentAccountId, finalStudentId, req.params.schoolId]
+      );
     }
-    res.json({ student_id: finalStudentId, full_name, parent_phone: parent_phone || null });
+
+    await conn.commit();
+    res.json({ student_id: finalStudentId, full_name, parent_phone: normalizedParentPhone || null });
   } catch (err) {
+    await conn.rollback();
     if (err && err.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: 'Student ID already exists' });
+    console.error('[SCHOOL HEAD CREATE STUDENT]', err.message);
     res.status(500).json({ error: err.message });
+  } finally {
+    conn.release();
   }
 });
 
