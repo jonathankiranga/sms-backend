@@ -86,6 +86,190 @@ router.get('/:schoolId/students', async (req, res) => {
   res.json({ students: rows });
 });
 
+// Parent contacts for this school. Headteacher access is scoped to linked students.
+router.get('/:schoolId/parents', async (req, res) => {
+  const head = await requireSchoolManager(req, res);
+  if (!head) return;
+  try {
+    const [rows] = await req.db.execute(
+      `SELECT pa.parent_account_id,
+              COALESCE(NULLIF(pp.full_name, ''), NULLIF(pa.full_name, ''), 'Parent') AS parent_name,
+              pa.canonical_parent_phone AS phone,
+              c.contact_value AS email,
+              c.verified_at AS email_verified_at,
+              COUNT(DISTINCT st.student_id) AS student_count,
+              GROUP_CONCAT(DISTINCT st.full_name ORDER BY st.full_name SEPARATOR ', ') AS student_names
+       FROM parent_accounts pa
+       LEFT JOIN parent_profiles pp
+         ON pp.parent_account_id = pa.parent_account_id
+        AND pp.parent_phone = pa.canonical_parent_phone
+       JOIN parent_student_relationships r
+         ON r.parent_account_id = pa.parent_account_id
+        AND r.school_id = ? AND r.status = 'active'
+       JOIN students st
+         ON st.student_id = r.student_id AND st.school_id = r.school_id
+       LEFT JOIN parent_account_contacts c
+         ON c.parent_account_id = pa.parent_account_id
+        AND c.contact_type = 'email' AND c.is_primary = 1
+       GROUP BY pa.parent_account_id, pp.full_name, pa.full_name,
+                pa.canonical_parent_phone, c.contact_value, c.verified_at
+       ORDER BY parent_name`,
+      [req.params.schoolId]
+    );
+    res.json({ parents: rows });
+  } catch (err) {
+    console.error('[SCHOOL HEAD PARENTS]', err.message);
+    res.status(500).json({ error: 'Unable to load parent contacts.' });
+  }
+});
+
+// Update a parent's email address. The parent must still verify it through OTP.
+router.put('/:schoolId/parents/:parentAccountId/contact', async (req, res) => {
+  const head = await requireSchoolManager(req, res);
+  if (!head) return;
+  const accountId = Number(req.params.parentAccountId);
+  if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+    return res.status(400).json({ error: 'Invalid parent account.' });
+  }
+  if (req.body.email === undefined || req.body.email === null) {
+    return res.status(400).json({ error: 'email is required. Send an empty string to remove it.' });
+  }
+  const email = String(req.body.email).trim().toLowerCase();
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: 'Enter a valid email address.' });
+  }
+
+  const conn = await req.db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [linked] = await conn.execute(
+      `SELECT pa.parent_account_id
+       FROM parent_accounts pa
+       JOIN parent_student_relationships r
+         ON r.parent_account_id = pa.parent_account_id
+        AND r.school_id = ? AND r.status = 'active'
+       WHERE pa.parent_account_id = ? LIMIT 1 FOR UPDATE`,
+      [req.params.schoolId, accountId]
+    );
+    if (!linked.length) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Parent is not linked to an active student in this school.' });
+    }
+
+    if (email) {
+      const [owners] = await conn.execute(
+        `SELECT parent_account_id FROM parent_account_contacts
+         WHERE contact_type = 'email' AND LOWER(TRIM(contact_value)) = ?
+           AND parent_account_id <> ? LIMIT 1`,
+        [email, accountId]
+      );
+      if (owners.length) {
+        await conn.rollback();
+        return res.status(409).json({ error: 'This email is already registered to another parent account.' });
+      }
+    }
+
+    await conn.execute(
+      'UPDATE parent_profiles SET email = ? WHERE parent_account_id = ?',
+      [email || null, accountId]
+    );
+
+    if (email) {
+      await conn.execute(
+        `INSERT INTO parent_account_contacts
+           (parent_account_id, contact_type, contact_value, is_primary, verified_at)
+         VALUES (?, 'email', ?, 1, NULL)
+         ON DUPLICATE KEY UPDATE is_primary = 1`,
+        [accountId, email]
+      );
+      await conn.execute(
+        `DELETE FROM parent_account_contacts
+         WHERE parent_account_id = ? AND contact_type = 'email' AND contact_value <> ?`,
+        [accountId, email]
+      );
+    } else {
+      await conn.execute(
+        `DELETE FROM parent_account_contacts
+         WHERE parent_account_id = ? AND contact_type = 'email'`,
+        [accountId]
+      );
+    }
+
+    await conn.commit();
+    const [saved] = await conn.execute(
+      `SELECT contact_value AS email, verified_at
+       FROM parent_account_contacts
+       WHERE parent_account_id = ? AND contact_type = 'email'
+       ORDER BY is_primary DESC, contact_id LIMIT 1`,
+      [accountId]
+    );
+    res.json({
+      updated: true,
+      email: saved.length ? saved[0].email : null,
+      verified: Boolean(saved.length && saved[0].verified_at),
+      message: email
+        ? 'Parent email saved. The parent must verify it using OTP before signing in.'
+        : 'Parent email removed.'
+    });
+  } catch (err) {
+    await conn.rollback();
+    console.error('[SCHOOL HEAD PARENT CONTACT]', err.message);
+    res.status(500).json({ error: 'Unable to update parent email.' });
+  } finally {
+    conn.release();
+  }
+});
+
+// Send the Parent Portal link only to the registered email of a parent linked to this school.
+router.post('/:schoolId/parents/:parentAccountId/send-portal-link', async (req, res) => {
+  const head = await requireSchoolManager(req, res);
+  if (!head) return;
+  const accountId = Number(req.params.parentAccountId);
+  if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+    return res.status(400).json({ error: 'Invalid parent account.' });
+  }
+  try {
+    const [rows] = await req.db.execute(
+      `SELECT COALESCE(NULLIF(pp.full_name, ''), NULLIF(pa.full_name, ''), 'Parent') AS parent_name,
+              c.contact_value AS email,
+              s.school_name
+       FROM parent_accounts pa
+       LEFT JOIN parent_profiles pp
+         ON pp.parent_account_id = pa.parent_account_id
+        AND pp.parent_phone = pa.canonical_parent_phone
+       JOIN parent_student_relationships r
+         ON r.parent_account_id = pa.parent_account_id
+        AND r.school_id = ? AND r.status = 'active'
+       JOIN schools s ON s.school_id = r.school_id
+       LEFT JOIN parent_account_contacts c
+         ON c.parent_account_id = pa.parent_account_id
+        AND c.contact_type = 'email' AND c.is_primary = 1
+       WHERE pa.parent_account_id = ?
+       LIMIT 1`,
+      [req.params.schoolId, accountId]
+    );
+    if (!rows.length) return res.status(404).json({ error: 'Parent is not linked to this school.' });
+    const email = String(rows[0].email || '').trim().toLowerCase();
+    if (!email) return res.status(409).json({ error: 'This parent has no email address. Add one first.' });
+
+    const result = await require('../services/messaging').sendPortalAccessEmail({
+      db: req.db,
+      to: email,
+      recipientName: rows[0].parent_name,
+      role: 'parent',
+      schoolName: rows[0].school_name,
+      portalUrl: 'https://parent.smarternowapps.co.ke/'
+    });
+    if (!result || result.status !== 'sent') {
+      return res.status(502).json({ error: result && result.error ? result.error : 'Email delivery was not confirmed.' });
+    }
+    res.json({ sent: true, recipient: email });
+  } catch (err) {
+    console.error('[SCHOOL HEAD PARENT PORTAL LINK]', err.message);
+    res.status(500).json({ error: 'Unable to send the Parent Portal link.' });
+  }
+});
+
 // Get one student (used by the report-card header for profile fields)
 router.get('/:schoolId/students/:studentId', async (req, res) => {
   const head = await requireSchoolManager(req, res);

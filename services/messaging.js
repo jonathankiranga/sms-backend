@@ -86,6 +86,12 @@ const EMAIL_TEMPLATE_DEFAULTS = {
     html: '{{terms_html}}',
     text: '{{terms_text}}'
   },
+  portal_access: {
+    label: 'Portal Access Link',
+    subject: 'Your {{role_label}} portal access — cbcSchool App',
+    html: '<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#263238;"><h2 style="color:#7B4F9B;">cbcSchool App</h2><p>Hello {{recipient_name}},</p><p>You have been sent the access link for the <strong>{{role_label}}</strong>{{school_label}} portal.</p><p><a href="{{portal_url}}" style="display:inline-block;padding:12px 20px;background:#7B4F9B;color:#fff;text-decoration:none;border-radius:6px;">Open {{role_label}} Portal</a></p><p>If the button does not open, copy this address into your browser:<br>{{portal_url}}</p><p>This link does not create an account or grant access by itself. Sign-in requires the email or phone number registered to your account and successful OTP verification. Your school access and role must already be registered.</p><p>Regards,<br>cbcSchool App Support<br>Smarternow Data Venture</p></div>',
+    text: 'Hello {{recipient_name}},\n\nPortal: {{portal_url}}\nRole: {{role_label}}{{school_label}}\n\nThis link does not create an account or grant access by itself. Sign-in requires the email or phone number registered to your account and successful OTP verification. Your school access and role must already be registered.\n\ncbcSchool App Support\nSmarternow Data Venture'
+  },
   point_of_contact: {
     label: 'Point of Contact Email',
     subject: 'Your school is now set up on Education APP — {{school_name}}',
@@ -211,6 +217,13 @@ async function sendEmailTemplateTest(db, key, to) {
     };
   } else if (key === 'otp_verification') {
     values = { otp_code: '123456' };
+  } else if (key === 'portal_access') {
+    values = {
+      recipient_name: 'Sample Parent',
+      role_label: 'Parent',
+      school_label: ' for Sample School',
+      portal_url: 'https://parent.smarternowapps.co.ke/'
+    };
   } else if (key === 'point_of_contact') {
     values = {
       contact_name: 'Sample Contact',
@@ -227,6 +240,31 @@ async function sendEmailTemplateTest(db, key, to) {
     throw new Error('Unknown email template');
   }
   return sendConfiguredEmail({ db, key, to, values });
+}
+
+async function sendPortalAccessEmail({ db, to, recipientName, role, schoolName, portalUrl }) {
+  const roleLabels = {
+    parent: 'Parent',
+    teacher: 'Teacher',
+    head: 'Headteacher',
+    bursar: 'Bursar',
+    school_admin: 'School Administrator'
+  };
+  const roleLabel = roleLabels[role];
+  if (!roleLabel || !to || !portalUrl) {
+    throw new Error('A valid recipient, portal role and portal URL are required.');
+  }
+  return sendConfiguredEmail({
+    db,
+    key: 'portal_access',
+    to,
+    values: {
+      recipient_name: recipientName || roleLabel,
+      role_label: roleLabel,
+      school_label: schoolName ? ' for ' + schoolName : '',
+      portal_url: portalUrl
+    }
+  });
 }
 
 async function sendPointOfContactEmail(db, details) {
@@ -329,6 +367,6 @@ async function sendSms(phone, message, providerOverride) {
 module.exports = {
   sendAbsenceAlert, sendOtp, sendTemplate, sendSms, sendEmailOtp,
   sendAssessmentAlert, sendFeeReminder,
-  sendConsecutiveAbsenceAlert, sendBroadcast, sendTermsAcceptanceEmail, sendPointOfContactEmail,
+  sendConsecutiveAbsenceAlert, sendBroadcast, sendTermsAcceptanceEmail, sendPointOfContactEmail, sendPortalAccessEmail,
   EMAIL_TEMPLATE_DEFAULTS, getEmailTemplate, sendEmailTemplateTest
 };
