@@ -77,7 +77,7 @@ const EMAIL_TEMPLATE_DEFAULTS = {
   otp_verification: {
     label: 'OTP Verification Email',
     subject: 'Your Education APP verification code',
-    html: '<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;"><h2 style="color:#7B4F9B;">Education APP</h2><p>Your verification code is:</p><p style="font-size:32px;font-weight:bold;letter-spacing:8px;color:#333;">{{otp_code}}</p><p style="color:#777;">This code is valid for 5 minutes. Do not share it with anyone.</p><p style="font-size:12px;color:#aaa;">Powered by Smarternow Data Venture</p></div>',
+    html: '<div style="font-family:Arial,Helvetica,sans-serif;color:#333;max-width:300px;margin:0 auto;padding:4px;"><h3 style="color:#1f2937;margin:0 0 3px;font-size:16px;">Education APP</h3><p style="font-size:13px;margin:2px 0;">Your verification code is:</p><div style="background:#f3f4f6;padding:2px;text-align:center;border-radius:4px;margin:2px 0;"><h1 style="color:#2563eb;font-size:24px;letter-spacing:5px;margin:0;line-height:1.1;">{{otp_code}}</h1></div><p style="font-size:11px;margin:2px 0;">Enter this code to verify your account.</p><p style="font-size:10px;color:#777;margin:2px 0;">If you did not request this code, please ignore this email.</p></div>',
     text: 'Your Education APP verification code is {{otp_code}}. This code is valid for 5 minutes. Do not share it with anyone. Powered by Smarternow Data Venture.'
   },
   terms_acceptance: {
@@ -138,6 +138,17 @@ async function getEmailTemplate(db, key) {
       }
     } catch (err) {
       console.warn('[EMAIL TEMPLATE] Using defaults because templates could not be loaded:', err.message);
+    }
+  }
+  // A malformed or truncated saved OTP template can expose raw HTML in the
+  // recipient's message. Fall back to the complete built-in template instead.
+  if (key === 'otp_verification') {
+    const html = String(template.html || '');
+    const hasCodeToken = html.includes('{{otp_code}}');
+    const hasIncompleteTag = /<[^>]*$/.test(html) || /\\\\</.test(html);
+    if (!hasCodeToken || hasIncompleteTag) {
+      console.warn('[EMAIL TEMPLATE] Invalid saved OTP HTML; using the built-in template.');
+      template.html = defaults.html;
     }
   }
   return template;
