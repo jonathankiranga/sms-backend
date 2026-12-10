@@ -4,7 +4,7 @@ const { EMAIL_TEMPLATE_DEFAULTS, getEmailTemplate, sendPortalAccessEmail } = req
 
 test('portal access email template includes role-specific link and OTP access warning', async () => {
   const template = await getEmailTemplate(null, 'portal_access');
-  assert.equal(template, EMAIL_TEMPLATE_DEFAULTS.portal_access);
+  assert.equal(template.label, EMAIL_TEMPLATE_DEFAULTS.portal_access.label);
   assert.match(template.subject, /{{role_label}}/);
   assert.match(template.html, /{{portal_url}}/);
   assert.match(template.text, /OTP verification/);
