@@ -78,7 +78,18 @@ router.get('/:schoolId/students', async (req, res) => {
   const head = await requireSchoolManager(req, res);
   if (!head) return;
   const { class_id } = req.query;
-  let sql = 'SELECT st.*, c.class_name FROM students st JOIN classes c ON st.class_id = c.class_id WHERE st.school_id = ?';
+  let sql = `SELECT st.*, c.class_name,
+    pr.parent_account_id,
+    pac.contact_value AS guardian_email
+    FROM students st
+    JOIN classes c ON st.class_id = c.class_id
+    LEFT JOIN parent_student_relationships pr
+      ON pr.student_id = st.student_id AND pr.school_id = st.school_id
+      AND pr.status = 'active' AND pr.is_primary = 1
+    LEFT JOIN parent_account_contacts pac
+      ON pac.parent_account_id = pr.parent_account_id
+      AND pac.contact_type = 'email' AND pac.is_primary = 1
+    WHERE st.school_id = ?`;
   const params = [req.params.schoolId];
   if (class_id) { sql += ' AND st.class_id = ?'; params.push(class_id); }
   sql += ' ORDER BY c.class_name, st.full_name';
@@ -782,14 +793,24 @@ router.put('/:schoolId/students/:studentId', async (req, res) => {
   if (!head) return;
 
   const { full_name, class_id, gender, date_of_birth, admission_number, nemis_number, admission_date,
-          guardian_name, guardian_phone, guardian_relationship, address,
+          guardian_name, guardian_phone, guardian_relationship, guardian_email, address,
           religion, nationality, medical_notes, special_needs, previous_school } = req.body;
 
+  const conn = await req.db.getConnection();
   try {
+    await conn.beginTransaction();
+
     if (class_id) {
-      const [c] = await req.db.execute('SELECT class_id FROM classes WHERE class_id = ? AND school_id = ?', [class_id, req.params.schoolId]);
-      if (c.length === 0) return res.status(400).json({ error: 'Class not found for this school' });
+      const [c] = await conn.execute(
+        'SELECT class_id FROM classes WHERE class_id = ? AND school_id = ?',
+        [class_id, req.params.schoolId]
+      );
+      if (c.length === 0) {
+        await conn.rollback();
+        return res.status(400).json({ error: 'Class not found for this school' });
+      }
     }
+
     const fields = [], params = [];
     for (const [key, val] of Object.entries({
       full_name, class_id, gender, date_of_birth, admission_number, nemis_number, admission_date,
@@ -798,11 +819,94 @@ router.put('/:schoolId/students/:studentId', async (req, res) => {
     })) {
       if (val !== undefined) { fields.push(`${key} = ?`); params.push(val); }
     }
-    if (fields.length === 0) return res.status(400).json({ error: 'No fields to update' });
-    params.push(req.params.studentId, req.params.schoolId);
-    await req.db.execute(`UPDATE students SET ${fields.join(', ')} WHERE student_id = ? AND school_id = ?`, params);
+
+    if (guardian_email !== undefined) {
+      const email = String(guardian_email || '').trim().toLowerCase();
+      if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+        await conn.rollback();
+        return res.status(400).json({ error: 'Enter a valid parent email address.' });
+      }
+
+      const [linked] = await conn.execute(
+        `SELECT pa.parent_account_id
+         FROM parent_student_relationships r
+         JOIN parent_accounts pa ON pa.parent_account_id = r.parent_account_id
+         JOIN students st ON st.student_id = r.student_id AND st.school_id = r.school_id
+         WHERE r.student_id = ? AND r.school_id = ?
+           AND r.status = 'active' AND r.is_primary = 1
+         LIMIT 1 FOR UPDATE`,
+        [req.params.studentId, req.params.schoolId]
+      );
+      if (!linked.length) {
+        await conn.rollback();
+        return res.status(409).json({
+          error: 'This student has no primary linked parent account. Link the parent in Parents & Contacts before adding an email.'
+        });
+      }
+
+      const parentAccountId = linked[0].parent_account_id;
+      if (email) {
+        const [owners] = await conn.execute(
+          `SELECT parent_account_id FROM parent_account_contacts
+           WHERE contact_type = 'email' AND LOWER(TRIM(contact_value)) = ?
+             AND parent_account_id <> ? LIMIT 1`,
+          [email, parentAccountId]
+        );
+        if (owners.length) {
+          await conn.rollback();
+          return res.status(409).json({ error: 'This email is already registered to another parent account.' });
+        }
+      }
+
+      await conn.execute(
+        'UPDATE parent_profiles SET email = ? WHERE parent_account_id = ?',
+        [email || null, parentAccountId]
+      );
+      if (email) {
+        await conn.execute(
+          `INSERT INTO parent_account_contacts
+             (parent_account_id, contact_type, contact_value, is_primary, verified_at)
+           VALUES (?, 'email', ?, 1, NULL)
+           ON DUPLICATE KEY UPDATE is_primary = 1`,
+          [parentAccountId, email]
+        );
+        await conn.execute(
+          `DELETE FROM parent_account_contacts
+           WHERE parent_account_id = ? AND contact_type = 'email' AND contact_value <> ?`,
+          [parentAccountId, email]
+        );
+      } else {
+        await conn.execute(
+          "DELETE FROM parent_account_contacts WHERE parent_account_id = ? AND contact_type = 'email'",
+          [parentAccountId]
+        );
+      }
+    }
+
+    if (fields.length > 0) {
+      params.push(req.params.studentId, req.params.schoolId);
+      const [updated] = await conn.execute(
+        `UPDATE students SET ${fields.join(', ')} WHERE student_id = ? AND school_id = ?`,
+        params
+      );
+      if (!updated.affectedRows) {
+        await conn.rollback();
+        return res.status(404).json({ error: 'Student not found in this school.' });
+      }
+    } else if (guardian_email === undefined) {
+      await conn.rollback();
+      return res.status(400).json({ error: 'No fields to update' });
+    }
+
+    await conn.commit();
     res.json({ success: true });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) {
+    await conn.rollback();
+    console.error('[SCHOOL HEAD UPDATE STUDENT]', err.message);
+    res.status(500).json({ error: 'Unable to update student.' });
+  } finally {
+    conn.release();
+  }
 });
 
 // Delete a student (head only)
