@@ -685,7 +685,8 @@ function renderParentsTable(filter) {
           '<td>' + escapeHtml(p.email || '—') + '</td><td>' + verified + '</td>' +
           '<td>' + Number(p.child_count || 0) + '<div class="text-muted" style="font-size:11px">' + escapeHtml(p.student_names || '') + '</div></td>' +
           '<td class="text-muted">' + escapeHtml(p.school_names || '') + '</td>' +
-          '<td><button class="btn-add-sm" onclick="editParentContact(' + Number(p.parent_account_id) + ')">Manage Email</button></td></tr>';
+          '<td><button class="btn-add-sm" onclick="editParentContact(' + Number(p.parent_account_id) + ')">Manage Email</button> ' +
+          (p.email ? '<button class="btn-add-sm" onclick="sendPortalAccessLink(\'parent\',' + Number(p.parent_account_id) + ')">Send Portal Link</button>' : '') + '</td></tr>';
       }).join('') +
     '</tbody></table></div>' : '<div class="empty">No parent accounts found.</div>');
 }
@@ -694,6 +695,23 @@ function escapeHtml(value) {
   return String(value === undefined || value === null ? '' : value)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function sendPortalAccessLink(recipientType, recordId) {
+  var payload = { recipient_type: recipientType };
+  if (recipientType === 'parent') payload.parent_account_id = recordId;
+  else payload.teacher_id = recordId;
+  if (!confirm('Send the ' + recipientType.replace('_', ' ') + ' portal access link to the registered email address?')) return;
+  api('/portal-access/send', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  }).then(function(result) {
+    var target = recipientType === 'parent' ? 'parents-msg' : 'teachers-msg';
+    showMsg(target, 'Portal link sent to ' + result.recipient + '.', true);
+  }).catch(function(e) {
+    var target = recipientType === 'parent' ? 'parents-msg' : 'teachers-msg';
+    showMsg(target, e.message, false);
+  });
 }
 
 function editParentContact(accountId) {
@@ -987,6 +1005,7 @@ function renderTeachersTable(filter) {
               ? '<span class="badge badge-teacher">Bursar</span>'
               : '<span class="badge badge-teacher">Teacher</span>'));
         var actionButtons = '<button class="btn-add-sm" onclick="editTeacher(\'' + t.teacher_id + '\')">Edit</button> ';
+        if (Number(t.active) === 1 && t.email) actionButtons += '<button class="btn-add-sm" onclick="sendPortalAccessLink(\'' + t.role + '\', \'' + t.teacher_id + '\')">Send Portal Link</button> ';
         actionButtons += Number(t.active) === 1
           ? (t.role !== 'head' ? '<button class="btn-del" onclick="deleteTeacher(\'' + t.teacher_id + '\')">Delete</button>' : '<span class="text-muted">Protected head</span>')
           : '<button class="btn-add-sm" onclick="restoreTeacher(\'' + t.teacher_id + '\')">Restore</button>';
