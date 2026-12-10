@@ -97,15 +97,16 @@ router.get('/:schoolId/parents', async (req, res) => {
               pa.canonical_parent_phone AS phone,
               c.contact_value AS email,
               c.verified_at AS email_verified_at,
-              COUNT(DISTINCT st.student_id) AS student_count,
-              GROUP_CONCAT(DISTINCT st.full_name ORDER BY st.full_name SEPARATOR ', ') AS student_names
+              COUNT(DISTINCT CASE WHEN r.status = 'active' THEN st.student_id END) AS student_count,
+              COUNT(DISTINCT CASE WHEN r.status = 'inactive' THEN st.student_id END) AS inactive_student_count,
+              GROUP_CONCAT(DISTINCT CASE WHEN r.status = 'active' THEN st.full_name END ORDER BY st.full_name SEPARATOR ', ') AS student_names
        FROM parent_accounts pa
        LEFT JOIN parent_profiles pp
          ON pp.parent_account_id = pa.parent_account_id
         AND pp.parent_phone = pa.canonical_parent_phone
        JOIN parent_student_relationships r
          ON r.parent_account_id = pa.parent_account_id
-        AND r.school_id = ? AND r.status = 'active'
+        AND r.school_id = ?
        JOIN students st
          ON st.student_id = r.student_id AND st.school_id = r.school_id
        LEFT JOIN parent_account_contacts c
@@ -302,7 +303,7 @@ router.put('/:schoolId/parents/:parentAccountId/contact', async (req, res) => {
        FROM parent_accounts pa
        JOIN parent_student_relationships r
          ON r.parent_account_id = pa.parent_account_id
-        AND r.school_id = ? AND r.status = 'active'
+        AND r.school_id = ?
        WHERE pa.parent_account_id = ? LIMIT 1 FOR UPDATE`,
       [req.params.schoolId, accountId]
     );
@@ -395,6 +396,9 @@ router.post('/:schoolId/parents/:parentAccountId/send-portal-link', async (req, 
        JOIN parent_student_relationships r
          ON r.parent_account_id = pa.parent_account_id
         AND r.school_id = ? AND r.status = 'active'
+       JOIN students st
+         ON st.student_id = r.student_id AND st.school_id = r.school_id
+        AND st.enrollment_status = 'Active'
        JOIN schools s ON s.school_id = r.school_id
        LEFT JOIN parent_account_contacts c
          ON c.parent_account_id = pa.parent_account_id
