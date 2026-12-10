@@ -135,7 +135,7 @@ router.put('/:schoolId/parents/:parentAccountId/contact', async (req, res) => {
     return res.status(400).json({ error: 'email is required. Send an empty string to remove it.' });
   }
   const email = String(req.body.email).trim().toLowerCase();
-  if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return res.status(400).json({ error: 'Enter a valid email address.' });
   }
 
@@ -231,7 +231,7 @@ router.post('/:schoolId/parents/:parentAccountId/send-portal-link', async (req, 
   try {
     const [rows] = await req.db.execute(
       `SELECT COALESCE(NULLIF(pp.full_name, ''), NULLIF(pa.full_name, ''), 'Parent') AS parent_name,
-              COALESCE(c.contact_value, pp.email) AS email,
+              c.contact_value AS email,
               s.school_name
        FROM parent_accounts pa
        LEFT JOIN parent_profiles pp
