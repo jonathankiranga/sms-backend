@@ -1050,6 +1050,132 @@ router.delete('/sub-learning-areas/:id', async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// PARENT CONTACTS
+// Parent email addresses are managed against the existing global parent identity.
+// An email entered by an administrator remains unverified until the parent completes OTP.
+router.get('/parents', async (req, res) => {
+  const { school_id } = req.query;
+  const conditions = [];
+  const params = [];
+  if (school_id) { conditions.push('s.school_id = ?'); params.push(school_id); }
+  const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
+  const [rows] = await req.db.execute(
+    `SELECT pa.parent_account_id, pa.full_name AS account_name,
+            pp.parent_phone, pp.full_name AS parent_name, pp.email AS profile_email,
+            (SELECT c.contact_value FROM parent_account_contacts c
+             WHERE c.parent_account_id = pa.parent_account_id AND c.contact_type = 'email'
+             ORDER BY c.is_primary DESC, c.contact_id LIMIT 1) AS contact_email,
+            (SELECT c.verified_at FROM parent_account_contacts c
+             WHERE c.parent_account_id = pa.parent_account_id AND c.contact_type = 'email'
+             ORDER BY c.is_primary DESC, c.contact_id LIMIT 1) AS email_verified_at,
+            COUNT(DISTINCT s.student_id) AS child_count,
+            GROUP_CONCAT(DISTINCT s.full_name ORDER BY s.full_name SEPARATOR ', ') AS student_names,
+            GROUP_CONCAT(DISTINCT sc.school_name ORDER BY sc.school_name SEPARATOR ', ') AS school_names
+     FROM parent_accounts pa
+     JOIN parent_profiles pp ON pp.parent_account_id = pa.parent_account_id
+     LEFT JOIN parent_student_relationships r
+       ON r.parent_account_id = pa.parent_account_id AND r.status = 'active'
+     LEFT JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
+       AND s.enrollment_status = 'Active'
+     LEFT JOIN schools sc ON sc.school_id = s.school_id
+     ${where}
+     GROUP BY pa.parent_account_id, pa.full_name, pp.parent_phone, pp.full_name, pp.email
+     ORDER BY COALESCE(NULLIF(pp.full_name, ''), NULLIF(pa.full_name, ''), pp.parent_phone)`,
+    params
+  );
+  res.json({ parents: rows.map(row => ({
+    ...row,
+    email: row.contact_email || row.profile_email || null
+  })) });
+});
+
+router.put('/parents/:id/contact', async (req, res) => {
+  const accountId = Number(req.params.id);
+  const email = String(req.body.email || '').trim().toLowerCase();
+  if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+    return res.status(400).json({ error: 'Invalid parent account.' });
+  }
+  if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+    return res.status(400).json({ error: 'Enter a valid email address.' });
+  }
+
+  const conn = await req.db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [accounts] = await conn.execute(
+      'SELECT parent_account_id FROM parent_accounts WHERE parent_account_id = ? FOR UPDATE',
+      [accountId]
+    );
+    if (!accounts.length) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Parent account not found.' });
+    }
+
+    if (email) {
+      const [owners] = await conn.execute(
+        `SELECT DISTINCT parent_account_id FROM parent_account_contacts
+         WHERE contact_type = 'email' AND LOWER(TRIM(contact_value)) = ? AND parent_account_id <> ?
+         LIMIT 1`,
+        [email, accountId]
+      );
+      if (owners.length) {
+        await conn.rollback();
+        return res.status(409).json({ error: 'This email is already registered to another parent account.' });
+      }
+    }
+
+    await conn.execute(
+      'UPDATE parent_profiles SET email = ? WHERE parent_account_id = ?',
+      [email || null, accountId]
+    );
+
+    if (email) {
+      await conn.execute(
+        `INSERT INTO parent_account_contacts
+           (parent_account_id, contact_type, contact_value, is_primary, verified_at)
+         VALUES (?, 'email', ?, 1, NULL)
+         ON DUPLICATE KEY UPDATE
+           is_primary = 1,
+           verified_at = IF(LOWER(TRIM(contact_value)) = VALUES(contact_value), verified_at, NULL)`,
+        [accountId, email]
+      );
+      // Keep the current email contact primary; do not silently retain stale alternatives.
+      await conn.execute(
+        `UPDATE parent_account_contacts SET is_primary = 0
+         WHERE parent_account_id = ? AND contact_type = 'email' AND contact_value <> ?`,
+        [accountId, email]
+      );
+    } else {
+      await conn.execute(
+        `DELETE FROM parent_account_contacts
+         WHERE parent_account_id = ? AND contact_type = 'email'`,
+        [accountId]
+      );
+    }
+
+    await conn.commit();
+    const [saved] = await conn.execute(
+      `SELECT c.contact_value AS email, c.verified_at
+       FROM parent_account_contacts c
+       WHERE c.parent_account_id = ? AND c.contact_type = 'email'
+       ORDER BY c.is_primary DESC, c.contact_id LIMIT 1`,
+      [accountId]
+    );
+    res.json({
+      updated: true,
+      email: saved.length ? saved[0].email : null,
+      verified: Boolean(saved.length && saved[0].verified_at),
+      message: email ? 'Parent email saved. The parent must verify it using an OTP before it can be used to sign in.' : 'Parent email removed.'
+    });
+  } catch (err) {
+    await conn.rollback();
+    console.error('[ADMIN PARENT CONTACT]', err.message);
+    res.status(500).json({ error: err.message });
+  } finally {
+    conn.release();
+  }
+});
+
 // STUDENTS
 router.get('/students', async (req, res) => {
   const { class_id, school_id } = req.query;
