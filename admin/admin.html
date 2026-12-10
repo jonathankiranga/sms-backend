@@ -344,7 +344,10 @@ function api(path, opts) {
   opts.headers = getHeaders();
   return fetch(API_BASE + path, opts).then(function(r) {
     if (r.status === 401) { logout(); throw new Error('Unauthorized'); }
-    return r.json();
+    return r.json().then(function(data) {
+      if (!r.ok) throw new Error(data.error || 'Request failed.');
+      return data;
+    });
   });
 }
 
@@ -643,12 +646,13 @@ function deleteClass(id) {
 // === PARENTS & CONTACTS ===
 var parentsData = [];
 
-function renderParents() {
+function renderParents(successMessage) {
   var el = document.getElementById('content');
   el.innerHTML = '<div style="text-align:center;padding:40px">Loading parent contacts...</div>';
   api('/parents').then(function(data) {
     parentsData = data.parents || [];
     renderParentsTable();
+    if (successMessage) showMsg('parents-msg', successMessage, true);
   }).catch(function(e) {
     el.innerHTML = '<div class="msg error">' + e.message + '</div>';
   });
@@ -702,18 +706,16 @@ function editParentContact(accountId) {
     '<p class="text-muted" style="font-size:12px;margin-top:8px">Saving a new or changed email does not verify it. The parent must complete email OTP verification before using it to sign in.</p>',
     function() {
       var email = document.getElementById('f-parent-email').value.trim();
-      if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         alert('Enter a valid email address.');
         return;
       }
       api('/parents/' + encodeURIComponent(accountId) + '/contact', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email })
       }).then(function(result) {
         closeModal();
-        renderParents();
-        showMsg('parents-msg', result.message || 'Parent contact updated.', true);
+        renderParents(result.message || 'Parent contact updated.');
       }).catch(function(e) {
         showMsg('parents-msg', e.message, false);
       });
