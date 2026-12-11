@@ -96,13 +96,12 @@ router.get('/', requireSubscribedParent, wrap(async (req, res) => {
   );
 
   const [attachments] = rows.length ? await req.db.execute(
-    `SELECT ha.attachment_id, ha.assignment_id, ha.original_filename, ha.mime_type, ha.file_size
+    `SELECT ha.attachment_id, ha.assignment_id, ha.original_filename, ha.mime_type, ha.file_size,
+            CASE WHEN a.term_expires_at IS NOT NULL AND a.term_expires_at < CURDATE() THEN 'expired' ELSE ha.status END AS status
      FROM homework_attachments ha
      JOIN homework_assignments a ON a.assignment_id = ha.assignment_id
      JOIN homework_recipients r ON r.assignment_id = a.assignment_id
      WHERE r.student_id = ? AND a.school_id = ? AND a.status = 'published'
-       AND ha.status = 'available'
-       AND (a.term_expires_at IS NULL OR a.term_expires_at >= CURDATE())
      ORDER BY ha.created_at, ha.attachment_id`,
     [req.homeworkChild.student_id, req.homeworkChild.school_id]
   ) : [[]];
