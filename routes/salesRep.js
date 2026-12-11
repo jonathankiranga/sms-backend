@@ -102,8 +102,11 @@ router.post('/request-otp', async (req, res) => {
 // POST /api/sales-rep/verify-otp
 // Body: { session_id, code }
 router.post('/verify-otp', async (req, res) => {
-  const { session_id, code } = req.body;
-  if (!session_id || !code) return res.status(400).json({ error: 'Missing session_id or code' });
+  const session_id = String(req.body.session_id || '').trim();
+  const code = String(req.body.code || '').trim();
+  if (!session_id || !/^\d{4}$/.test(code)) {
+    return res.status(400).json({ error: 'Enter the four-digit verification code.' });
+  }
 
   try {
     const [rows] = await req.db.execute(
