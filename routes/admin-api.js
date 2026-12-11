@@ -1262,6 +1262,91 @@ router.post('/portal-access/send', async (req, res) => {
   }
 });
 
+// TEMPORARY PARENT PORTAL DEMO ACCESS
+// Grants are limited to a school where the parent already has an active student relationship.
+router.get('/parents/:id/demo-access', async (req, res) => {
+  const accountId = Number(req.params.id);
+  if (!Number.isSafeInteger(accountId) || accountId <= 0) return res.status(400).json({ error: 'Invalid parent account.' });
+  const [schools] = await req.db.execute(
+    `SELECT DISTINCT sc.school_id, sc.school_name
+     FROM parent_student_relationships r
+     JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
+     JOIN schools sc ON sc.school_id = r.school_id
+     WHERE r.parent_account_id = ? AND r.status = 'active'
+       AND s.enrollment_status = 'Active'
+     ORDER BY sc.school_name`,
+    [accountId]
+  );
+  const [grants] = await req.db.execute(
+    `SELECT d.demo_access_id, d.school_id, sc.school_name, d.granted_by,
+            d.grant_reason, d.starts_at, d.expires_at, d.revoked_at, d.revoked_by,
+            (d.revoked_at IS NULL AND d.starts_at <= NOW() AND d.expires_at > NOW()) AS active
+     FROM parent_portal_demo_access d
+     JOIN schools sc ON sc.school_id = d.school_id
+     WHERE d.parent_account_id = ?
+     ORDER BY d.created_at DESC, d.demo_access_id DESC`,
+    [accountId]
+  );
+  return res.json({ schools, grants });
+});
+
+router.post('/parents/:id/demo-access', async (req, res) => {
+  const accountId = Number(req.params.id);
+  const schoolId = String(req.body.school_id || '').trim();
+  const durationHours = Number(req.body.duration_hours);
+  const reason = String(req.body.reason || '').trim();
+  if (!Number.isSafeInteger(accountId) || accountId <= 0) return res.status(400).json({ error: 'Invalid parent account.' });
+  if (!schoolId) return res.status(400).json({ error: 'Select a school.' });
+  if (!Number.isInteger(durationHours) || durationHours < 1 || durationHours > 72) {
+    return res.status(400).json({ error: 'Demo access must be between 1 and 72 hours.' });
+  }
+  if (reason.length < 3 || reason.length > 500) return res.status(400).json({ error: 'Enter a demo reason of 3 to 500 characters.' });
+
+  const [links] = await req.db.execute(
+    `SELECT 1
+     FROM parent_student_relationships r
+     JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
+     WHERE r.parent_account_id = ? AND r.school_id = ?
+       AND r.status = 'active' AND s.enrollment_status = 'Active'
+     LIMIT 1`,
+    [accountId, schoolId]
+  );
+  if (!links.length) return res.status(403).json({ error: 'This parent has no active student relationship with the selected school.' });
+
+  const grantedBy = req.adminEmail || req.adminPhone || 'administrator';
+  const [result] = await req.db.execute(
+    `INSERT INTO parent_portal_demo_access
+       (parent_account_id, school_id, granted_by, grant_reason, starts_at, expires_at)
+     VALUES (?, ?, ?, ?, NOW(), DATE_ADD(NOW(), INTERVAL ? HOUR))`,
+    [accountId, schoolId, grantedBy, reason, durationHours]
+  );
+  return res.status(201).json({
+    granted: true,
+    demo_access_id: result.insertId,
+    parent_account_id: accountId,
+    school_id: schoolId,
+    duration_hours: durationHours,
+    expires_at: new Date(Date.now() + durationHours * 60 * 60 * 1000).toISOString()
+  });
+});
+
+router.delete('/parents/:id/demo-access/:grantId', async (req, res) => {
+  const accountId = Number(req.params.id);
+  const grantId = Number(req.params.grantId);
+  if (!Number.isSafeInteger(accountId) || accountId <= 0 || !Number.isSafeInteger(grantId) || grantId <= 0) {
+    return res.status(400).json({ error: 'Invalid parent demo grant.' });
+  }
+  const revokedBy = req.adminEmail || req.adminPhone || 'administrator';
+  const [result] = await req.db.execute(
+    `UPDATE parent_portal_demo_access
+     SET revoked_at = NOW(), revoked_by = ?
+     WHERE demo_access_id = ? AND parent_account_id = ? AND revoked_at IS NULL`,
+    [revokedBy, grantId, accountId]
+  );
+  if (!result.affectedRows) return res.status(404).json({ error: 'Active demo grant not found.' });
+  return res.json({ revoked: true, demo_access_id: grantId });
+});
+
 // STUDENTS
 router.get('/students', async (req, res) => {
   const { class_id, school_id } = req.query;

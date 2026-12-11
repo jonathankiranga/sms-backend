@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { readSession, resolveStaff } = require('../lib/staffAuth');
+const { hasActiveParentDemoAccess } = require('../lib/parentDemoAccess');
 
 async function requireFeeStaff(req, res, next) {
   try {
@@ -69,10 +70,32 @@ async function requireFeeStatementAccess(req, res, next) {
 
     if (session.parent_account_id) {
       const [links] = await req.db.execute(
-        "SELECT student_id FROM parent_student_relationships WHERE student_id = ? AND parent_account_id = ? AND school_id = ? AND status = 'active' AND can_view_fees = 1 LIMIT 1",
+        "SELECT student_id FROM parent_student_relationships WHERE student_id = ? AND parent_account_id = ? AND school_id = ? AND status = 'active' LIMIT 1",
         [student.student_id, session.parent_account_id, student.school_id]
       );
       if (links.length > 0) {
+        const [schools] = await req.db.execute(
+          'SELECT premium_payment_model FROM schools WHERE school_id = ? LIMIT 1',
+          [student.school_id]
+        );
+        if (!schools.length) return res.status(404).json({ error: 'School not found' });
+
+        if (schools[0].premium_payment_model !== 'school') {
+          const [subscriptions] = await req.db.execute(
+            `SELECT ps.subscription_id
+             FROM premium_subscriptions ps
+             JOIN parent_profiles pp ON pp.parent_phone = ps.parent_phone
+             WHERE pp.parent_account_id = ? AND ps.school_id = ?
+               AND ps.payment_status = 'paid'
+               AND (ps.expires_at IS NULL OR ps.expires_at > NOW())
+             LIMIT 1`,
+            [session.parent_account_id, student.school_id]
+          );
+          if (!subscriptions.length && !(await hasActiveParentDemoAccess(req.db, session.parent_account_id, student.school_id))) {
+            return res.status(403).json({ error: 'An active subscription or administrator-authorized demo access is required to access the Parent Portal' });
+          }
+        }
+
         req.feeStudent = student;
         req.parentAccountId = session.parent_account_id;
         return next();

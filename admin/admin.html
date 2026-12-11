@@ -686,7 +686,8 @@ function renderParentsTable(filter) {
           '<td>' + Number(p.child_count || 0) + '<div class="text-muted" style="font-size:11px">' + escapeHtml(p.student_names || '') + '</div></td>' +
           '<td class="text-muted">' + escapeHtml(p.school_names || '') + '</td>' +
           '<td><button class="btn-add-sm" onclick="editParentContact(' + Number(p.parent_account_id) + ')">Manage Email</button> ' +
-          (p.email ? '<button class="btn-add-sm" onclick="sendPortalAccessLink(\'parent\',' + Number(p.parent_account_id) + ')">Send Portal Link</button>' : '') + '</td></tr>';
+          (p.email ? '<button class="btn-add-sm" onclick="sendPortalAccessLink(\'parent\',' + Number(p.parent_account_id) + ')">Send Portal Link</button> ' : '') +
+          '<button class="btn-add-sm" onclick="manageParentDemoAccess(' + Number(p.parent_account_id) + ')">Demo Access</button></td></tr>';
       }).join('') +
     '</tbody></table></div>' : '<div class="empty">No parent accounts found.</div>');
 }
@@ -739,6 +740,55 @@ function editParentContact(accountId) {
       });
     }
   );
+}
+
+function manageParentDemoAccess(accountId) {
+  var parent = parentsData.find(function(row) { return Number(row.parent_account_id) === Number(accountId); });
+  if (!parent) return;
+  api('/parents/' + encodeURIComponent(accountId) + '/demo-access').then(function(data) {
+    var schoolOptions = (data.schools || []).map(function(school) {
+      return '<option value="' + escapeHtml(school.school_id) + '">' + escapeHtml(school.school_name) + '</option>';
+    }).join('');
+    var grants = (data.grants || []).map(function(grant) {
+      var status = Number(grant.active) === 1 ? '<span class="badge" style="background:#E8F5E9;color:#2E7D32">Active</span>' :
+        (grant.revoked_at ? '<span class="text-muted">Revoked</span>' : '<span class="text-muted">Expired</span>');
+      return '<div class="hint" style="margin:8px 0;padding:10px"><b>' + escapeHtml(grant.school_name) + '</b> ' + status +
+        '<div class="text-muted" style="font-size:11px">Expires: ' + escapeHtml(grant.expires_at) +
+        '<br>Granted by: ' + escapeHtml(grant.granted_by) + '<br>Reason: ' + escapeHtml(grant.grant_reason) + '</div>' +
+        (Number(grant.active) === 1 ? '<button class="btn-add-sm" style="margin-top:6px" onclick="revokeParentDemoAccess(' + Number(accountId) + ',' + Number(grant.demo_access_id) + ')">Revoke</button>' : '') + '</div>';
+    }).join('');
+    openModal('Parent Portal Demo Access — ' + (parent.parent_name || parent.account_name || parent.parent_phone),
+      '<div class="hint" style="margin-bottom:12px">Temporary access applies to one school only. The parent must still have an active student relationship. Maximum duration: 72 hours.</div>' +
+      '<label>School</label><select id="f-demo-school">' + (schoolOptions || '<option value="">No eligible schools</option>') + '</select>' +
+      '<label style="margin-top:10px">Duration</label><select id="f-demo-duration"><option value="1">1 hour</option><option value="4">4 hours</option><option value="8">8 hours</option><option value="24" selected>24 hours</option><option value="48">48 hours</option><option value="72">72 hours</option></select>' +
+      '<label style="margin-top:10px">Demo reason</label><input id="f-demo-reason" maxlength="500" placeholder="e.g. Product demonstration for prospective school">' +
+      '<div style="margin-top:16px"><b>Existing demo grants</b>' + (grants || '<p class="text-muted">No demo grants recorded.</p>') + '</div>',
+      function() {
+        var schoolId = document.getElementById('f-demo-school').value;
+        var duration = Number(document.getElementById('f-demo-duration').value);
+        var reason = document.getElementById('f-demo-reason').value.trim();
+        if (!schoolId) { alert('Select a school with an active linked student.'); return; }
+        if (reason.length < 3) { alert('Enter a reason for granting demo access.'); return; }
+        api('/parents/' + encodeURIComponent(accountId) + '/demo-access', {
+          method: 'POST', body: JSON.stringify({ school_id: schoolId, duration_hours: duration, reason: reason })
+        }).then(function() {
+          closeModal();
+          manageParentDemoAccess(accountId);
+          showMsg('parents-msg', 'Temporary Parent Portal demo access granted.', true);
+        }).catch(function(e) { showMsg('parents-msg', e.message, false); });
+      }
+    );
+  }).catch(function(e) { showMsg('parents-msg', e.message, false); });
+}
+
+function revokeParentDemoAccess(accountId, grantId) {
+  if (!confirm('Revoke this parent demo access immediately?')) return;
+  api('/parents/' + encodeURIComponent(accountId) + '/demo-access/' + encodeURIComponent(grantId), {
+    method: 'DELETE'
+  }).then(function() {
+    manageParentDemoAccess(accountId);
+    showMsg('parents-msg', 'Demo access revoked.', true);
+  }).catch(function(e) { showMsg('parents-msg', e.message, false); });
 }
 
 // === STUDENTS ===

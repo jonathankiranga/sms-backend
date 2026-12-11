@@ -1,4 +1,5 @@
 const express = require('express');
+const { hasActiveParentDemoAccess, hasActiveParentDemoAccessForPhone } = require('../lib/parentDemoAccess');
 const router = express.Router();
 const { requireAssessmentAccess } = require('../lib/staffAuth');
 router.use(requireAssessmentAccess);
@@ -418,7 +419,7 @@ router.get('/report/:student_id/:term', async (req, res) => {
        JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
        JOIN schools sc ON sc.school_id = r.school_id
        WHERE r.parent_account_id = ? AND r.student_id = ?
-         AND r.status = 'active' AND r.can_view_results = 1
+         AND r.status = 'active'
        LIMIT 1`,
       [parentAccountId, student_id]
     );
@@ -451,7 +452,7 @@ router.get('/report/:student_id/:term', async (req, res) => {
        LIMIT 1`,
       [parentAccountId, link[0].school_id]
     );
-    subActive = subscriptions.length > 0;
+    subActive = subscriptions.length > 0 || await hasActiveParentDemoAccess(req.db, parentAccountId, link[0].school_id);
   } else if (link.length > 0) {
     subActive = Boolean(link[0].is_premium) &&
       (!link[0].premium_expires_at || new Date(link[0].premium_expires_at) > new Date());
@@ -1000,7 +1001,7 @@ router.get('/report/:student_id/cumulative/:year', async (req, res) => {
     return res.status(400).json({ error: 'Parent phone is required to view report cards' });
   }
   const [link] = await req.db.execute(
-    `SELECT sc.premium_payment_model, p.is_premium, p.premium_expires_at
+    `SELECT s.school_id, sc.premium_payment_model, p.is_premium, p.premium_expires_at
      FROM student_parent_map m
      JOIN students s ON m.student_id = s.student_id
      JOIN schools sc ON s.school_id = sc.school_id
@@ -1012,7 +1013,7 @@ router.get('/report/:student_id/cumulative/:year', async (req, res) => {
     return res.status(403).json({ error: 'This student is not linked to your phone. Ask the school to link you as a parent.' });
   }
   const schoolPays = link.length === 0 ? false : link[0].premium_payment_model === 'school';
-  const subActive = link.length !== 0 && Boolean(link[0].is_premium) && (!link[0].premium_expires_at || new Date(link[0].premium_expires_at) > new Date());
+  const subActive = link.length !== 0 && (Boolean(link[0].is_premium) && (!link[0].premium_expires_at || new Date(link[0].premium_expires_at) > new Date()) || await hasActiveParentDemoAccessForPhone(req.db, normPhone, link[0].school_id));
   if (!isTeacher && !schoolPays && !subActive) {
     return res.status(402).json({ error: 'An active subscription is required to download report cards.' });
   }

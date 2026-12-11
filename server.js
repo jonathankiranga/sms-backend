@@ -25,6 +25,7 @@ const examSessionRoutes = require('./routes/examSessions');
 const reportsRoutes = require('./routes/reports');
 const salesRepRoutes = require('./routes/salesRep');
 const { syncTeacherIdentity } = require('./lib/identity');
+const { startHomeworkExpiryCleanup } = require('./lib/homeworkStorage');
 
 process.on('uncaughtException', (err) => {
   console.error('[CRASH-GUARD] uncaughtException:', err);
@@ -358,6 +359,9 @@ async function runMigrationsIfNeeded() {
       '20260807_add_mpesa_callback_key.sql',
       '20260811_attendance_alert_dedup.sql',
       '20260904_headteacher_terms.sql',
+      '20261211_homework_assignments.sql',
+      '20261211_homework_media_expiry.sql',
+      '20261211_parent_demo_access.sql',
       'migration_fees.sql',
       'migration_merchants.sql',
       'migration_settings.sql'
@@ -817,6 +821,7 @@ app.use((err, req, res, next) => {
 const PORT = process.env.PORT || 3000;
 async function startServer() {
   await runMigrationsIfNeeded();
+  startHomeworkExpiryCleanup(pool);
   app.listen(PORT, () => {
     console.log(`SMS Backend running on port ${PORT}`);
     console.log(`DB: ${poolConfig.host}:${poolConfig.port}/${poolConfig.database}`);
