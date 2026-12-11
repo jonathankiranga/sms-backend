@@ -361,6 +361,7 @@ async function runMigrationsIfNeeded() {
       '20260904_headteacher_terms.sql',
       '20261211_homework_assignments.sql',
       '20261211_homework_media_expiry.sql',
+      '20261211_parent_demo_access.sql',
       'migration_fees.sql',
       'migration_merchants.sql',
       'migration_settings.sql'
