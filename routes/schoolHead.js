@@ -304,8 +304,8 @@ router.get('/:schoolId/parents/:parentAccountId/students', async (req, res) => {
     const [rows] = await req.db.execute(
       `SELECT r.relationship_id, r.student_id, st.full_name AS student_name,
               st.admission_number, st.enrollment_status, c.class_name,
-              r.relationship_type, r.is_primary, r.can_view_results,
-              r.can_view_fees, r.status
+              r.relationship_type, r.is_primary, 1 AS can_view_results,
+              1 AS can_view_fees, r.status
        FROM parent_student_relationships r
        JOIN students st ON st.student_id = r.student_id AND st.school_id = r.school_id
        LEFT JOIN classes c ON c.class_id = st.class_id
@@ -328,8 +328,6 @@ router.post('/:schoolId/parents/:parentAccountId/students', async (req, res) => 
   const studentId = String(req.body.student_id || '').trim();
   const relationshipType = String(req.body.relationship_type || 'Parent/Guardian').trim();
   const isPrimary = req.body.is_primary === true || req.body.is_primary === 1 ? 1 : 0;
-  const canViewResults = req.body.can_view_results === false || req.body.can_view_results === 0 ? 0 : 1;
-  const canViewFees = req.body.can_view_fees === false || req.body.can_view_fees === 0 ? 0 : 1;
   if (!Number.isSafeInteger(accountId) || accountId <= 0 || !studentId) {
     return res.status(400).json({ error: 'A valid parent account and student_id are required.' });
   }
@@ -365,14 +363,12 @@ router.post('/:schoolId/parents/:parentAccountId/students', async (req, res) => 
     }
     await conn.execute(
       `INSERT INTO parent_student_relationships
-         (parent_account_id, student_id, school_id, relationship_type, is_primary,
-          can_view_results, can_view_fees, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'active')
+         (parent_account_id, student_id, school_id, relationship_type, is_primary, status)
+       VALUES (?, ?, ?, ?, ?, 'active')
        ON DUPLICATE KEY UPDATE
          school_id = VALUES(school_id), relationship_type = VALUES(relationship_type),
-         is_primary = VALUES(is_primary), can_view_results = VALUES(can_view_results),
-         can_view_fees = VALUES(can_view_fees), status = 'active'`,
-      [accountId, studentId, req.params.schoolId, relationshipType, isPrimary, canViewResults, canViewFees]
+         is_primary = VALUES(is_primary), status = 'active'`,
+      [accountId, studentId, req.params.schoolId, relationshipType, isPrimary]
     );
     const parentPhone = parents[0].canonical_parent_phone;
     if (parentPhone) {
