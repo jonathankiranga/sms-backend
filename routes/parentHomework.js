@@ -66,6 +66,17 @@ async function requireSubscribedParent(req, res, next) {
 // GET /api/parents/homework?student_id=...
 // Subscription is the single Parent Portal entitlement; no per-feature rights apply.
 router.get('/', requireSubscribedParent, wrap(async (req, res) => {
+  await req.db.execute(
+    `UPDATE homework_recipients
+     SET viewed_at = COALESCE(viewed_at, NOW())
+     WHERE student_id = ?
+       AND assignment_id IN (
+         SELECT assignment_id FROM homework_assignments
+         WHERE school_id = ? AND status = 'published'
+       )`,
+    [req.homeworkChild.student_id, req.homeworkChild.school_id]
+  );
+
   const [rows] = await req.db.execute(
     `SELECT a.assignment_id, a.title, a.instructions, a.issued_at, a.due_at,
             a.published_at, a.status, c.class_name, la.area_name,
@@ -79,17 +90,6 @@ router.get('/', requireSubscribedParent, wrap(async (req, res) => {
      WHERE r.student_id = ? AND a.school_id = ?
        AND a.status = 'published'
      ORDER BY a.due_at IS NULL, a.due_at ASC, a.published_at DESC`,
-    [req.homeworkChild.student_id, req.homeworkChild.school_id]
-  );
-
-  await req.db.execute(
-    `UPDATE homework_recipients
-     SET viewed_at = COALESCE(viewed_at, NOW())
-     WHERE student_id = ?
-       AND assignment_id IN (
-         SELECT assignment_id FROM homework_assignments
-         WHERE school_id = ? AND status = 'published'
-       )`,
     [req.homeworkChild.student_id, req.homeworkChild.school_id]
   );
 
