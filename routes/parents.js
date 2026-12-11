@@ -19,7 +19,6 @@ function normalizePhone(raw) {
 router.post('/request-otp', wrap(async (req, res) => {
   const normPhone = req.body.phone ? normalizePhone(req.body.phone) : '';
   const email = req.body.email ? String(req.body.email).trim().toLowerCase() : '';
-  const schoolId = req.body.school_id ? String(req.body.school_id).trim() : '';
   if (!normPhone && !email) return res.status(400).json({ error: 'Phone number or email required' });
   // Resolve both identifiers to one global parent account. Never silently
   // combine two accounts when the supplied phone and email disagree.
@@ -56,32 +55,16 @@ router.post('/request-otp', wrap(async (req, res) => {
     return res.status(409).json({ error: 'Your email and telephone number are associated with different parent accounts. Sign in using the email alone to verify and consolidate the matching parent records.' });
   }
 
-  // If a legacy client supplies a school, retain its school-membership check.
-  // Current clients verify the contact first and choose from linked schools after OTP.
-  const accountIds = [...new Set(matches.map(row => Number(row.parent_account_id)))];
-  let eligibleMatches = matches;
-  if (schoolId) {
-    const placeholders = accountIds.map(() => '?').join(',');
-    const [schoolLinks] = await req.db.execute(
-      `SELECT DISTINCT r.parent_account_id
-       FROM parent_student_relationships r
-       JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
-       WHERE r.school_id = ? AND r.status = 'active'
-         AND s.enrollment_status = 'Active'
-         AND r.parent_account_id IN (${placeholders})`,
-      [schoolId, ...accountIds]
-    );
-    const eligibleIds = new Set(schoolLinks.map(row => Number(row.parent_account_id)));
-    eligibleMatches = matches.filter(row => eligibleIds.has(Number(row.parent_account_id)));
-    if (!eligibleMatches.length) {
-      return res.status(403).json({ error: 'This contact is not linked to an active student at the selected school. Check the school or ask the school to update your parent details.' });
-    }
+  // School selection is deliberately not accepted before OTP verification.
+  // The verified parent account determines the linked-school list returned by /verify-otp.
+  if (req.body.school_id !== undefined && req.body.school_id !== null && String(req.body.school_id).trim() !== '') {
+    return res.status(400).json({ error: 'School selection is available only after parent contact verification.' });
   }
 
-  // Prefer the account that is actually linked to the selected school. OTP
-  // verification can still consolidate the other verified family accounts.
-  eligibleMatches.sort((a, b) => Number(a.parent_account_id) - Number(b.parent_account_id));
-  const account = eligibleMatches[0];
+  // Resolve the parent account from the registered contact. Do not let an
+  // unverified request narrow or choose the school context.
+  matches.sort((a, b) => Number(a.parent_account_id) - Number(b.parent_account_id));
+  const account = matches[0];
   const code = crypto.randomInt(1000, 10000).toString();
   const sessionId = crypto.randomBytes(32).toString('hex');
   await req.db.execute(
