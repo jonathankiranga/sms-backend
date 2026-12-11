@@ -1317,8 +1317,8 @@ router.post('/parents/:id/demo-access', async (req, res) => {
   const [result] = await req.db.execute(
     `INSERT INTO parent_portal_demo_access
        (parent_account_id, school_id, granted_by, grant_reason, starts_at, expires_at)
-     VALUES (?, ?, ?, ?, NOW(), DATE_ADD(NOW(), INTERVAL ? HOUR))`,
-    [accountId, schoolId, grantedBy, reason, durationHours]
+     VALUES (?, ?, ?, ?, NOW(), DATE_ADD(NOW(), INTERVAL ' + durationHours + ' HOUR))`,
+    [accountId, schoolId, grantedBy, reason]
   );
   return res.status(201).json({
     granted: true,
