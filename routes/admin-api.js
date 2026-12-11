@@ -1737,6 +1737,12 @@ router.put('/email-templates/:key', async (req, res) => {
       return res.status(400).json({ error: field + ' is too long' });
     }
   }
+  if (key === 'otp_verification') {
+    const validation = messaging.validateOtpHtml(req.body.html);
+    if (!validation.valid) {
+      return res.status(400).json({ error: validation.reason });
+    }
+  }
   try {
     for (const field of fields) {
       const settingKey = 'email_template_' + key + '_' + field;
