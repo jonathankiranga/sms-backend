@@ -196,7 +196,7 @@ router.put('/homework/:id', wrap(async (req, res) => {
   const instructions = String(req.body.instructions || '').trim();
   if (!title) return res.status(400).json({ error: 'Title is required' });
   if (title.length > 180) return res.status(400).json({ error: 'Title must be 180 characters or fewer' });
-  const dueAt = req.body.due_at || null;
+  const dueAt = req.body.due_at ? String(req.body.due_at).replace('T', ' ') : null;
   if (dueAt && Number.isNaN(Date.parse(dueAt))) return res.status(400).json({ error: 'Enter a valid due date and time' });
 
   await req.db.execute(
