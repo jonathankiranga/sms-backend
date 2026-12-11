@@ -97,6 +97,158 @@ router.get('/:schoolId/students', async (req, res) => {
   res.json({ students: rows });
 });
 
+// Create or reuse a parent account and link it as a student's primary parent.
+// The phone number is the canonical account identity; an existing account is reused.
+router.post('/:schoolId/parents', async (req, res) => {
+  const manager = await requireSchoolManager(req, res);
+  if (!manager) return;
+
+  const fullName = String(req.body.full_name || '').trim();
+  const phone = normalizePhone(req.body.phone);
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const studentId = String(req.body.student_id || '').trim();
+  const relationshipType = String(req.body.relationship_type || 'Parent/Guardian').trim();
+  if (!fullName || !phone || !studentId) {
+    return res.status(400).json({ error: 'full_name, a valid phone number and student_id are required.' });
+  }
+  if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+    return res.status(400).json({ error: 'Enter a valid email address.' });
+  }
+  if (!['Parent/Guardian', 'Mother', 'Father', 'Guardian', 'Grandparent', 'Other'].includes(relationshipType)) {
+    return res.status(400).json({ error: 'Invalid relationship type.' });
+  }
+
+  const conn = await req.db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [students] = await conn.execute(
+      'SELECT student_id FROM students WHERE student_id = ? AND school_id = ? LIMIT 1 FOR UPDATE',
+      [studentId, req.params.schoolId]
+    );
+    if (!students.length) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Student not found in this school.' });
+    }
+
+    const [phoneOwners] = await conn.execute(
+      'SELECT parent_account_id FROM parent_accounts WHERE canonical_parent_phone = ? LIMIT 1 FOR UPDATE',
+      [phone]
+    );
+    let parentAccountId;
+    if (phoneOwners.length) {
+      parentAccountId = phoneOwners[0].parent_account_id;
+      await conn.execute(
+        "UPDATE parent_accounts SET full_name = COALESCE(NULLIF(full_name, ''), ?) WHERE parent_account_id = ?",
+        [fullName, parentAccountId]
+      );
+    } else {
+      await conn.execute(
+        'INSERT INTO parent_accounts (identity_key, canonical_parent_phone, full_name) VALUES (?, ?, ?)',
+        ['phone:' + phone, phone, fullName]
+      );
+      const [created] = await conn.execute(
+        'SELECT parent_account_id FROM parent_accounts WHERE canonical_parent_phone = ? LIMIT 1 FOR UPDATE',
+        [phone]
+      );
+      if (!created.length) throw new Error('Unable to create the parent account.');
+      parentAccountId = created[0].parent_account_id;
+    }
+
+    const [profiles] = await conn.execute(
+      'SELECT parent_account_id FROM parent_profiles WHERE parent_phone = ? LIMIT 1 FOR UPDATE',
+      [phone]
+    );
+    if (profiles.length && profiles[0].parent_account_id &&
+        Number(profiles[0].parent_account_id) !== Number(parentAccountId)) {
+      await conn.rollback();
+      return res.status(409).json({ error: 'This phone number is already linked to a different parent profile.' });
+    }
+    await conn.execute(
+      `INSERT INTO parent_profiles (parent_phone, full_name, is_premium, parent_account_id)
+       VALUES (?, ?, FALSE, ?)
+       ON DUPLICATE KEY UPDATE
+         full_name = COALESCE(NULLIF(VALUES(full_name), ''), full_name),
+         parent_account_id = VALUES(parent_account_id)`,
+      [phone, fullName, parentAccountId]
+    );
+    await conn.execute(
+      `INSERT IGNORE INTO parent_account_contacts
+         (parent_account_id, contact_type, contact_value, is_primary, verified_at)
+       VALUES (?, 'phone', ?, 1, NULL)`,
+      [parentAccountId, phone]
+    );
+
+    if (email) {
+      const [emailOwners] = await conn.execute(
+        `SELECT parent_account_id FROM parent_account_contacts
+         WHERE contact_type = 'email' AND LOWER(TRIM(contact_value)) = ?
+           AND parent_account_id <> ? LIMIT 1`,
+        [email, parentAccountId]
+      );
+      if (emailOwners.length) {
+        await conn.rollback();
+        return res.status(409).json({ error: 'This email is already registered to another parent account.' });
+      }
+      await conn.execute('UPDATE parent_profiles SET email = ? WHERE parent_account_id = ?', [email, parentAccountId]);
+      const [existingEmail] = await conn.execute(
+        "SELECT contact_id FROM parent_account_contacts WHERE parent_account_id = ? AND contact_type = 'email' ORDER BY is_primary DESC, contact_id LIMIT 1 FOR UPDATE",
+        [parentAccountId]
+      );
+      if (existingEmail.length) {
+        await conn.execute(
+          'UPDATE parent_account_contacts SET contact_value = ?, is_primary = 1, verified_at = NULL WHERE contact_id = ?',
+          [email, existingEmail[0].contact_id]
+        );
+        await conn.execute(
+          "DELETE FROM parent_account_contacts WHERE parent_account_id = ? AND contact_type = 'email' AND contact_id <> ?",
+          [parentAccountId, existingEmail[0].contact_id]
+        );
+      } else {
+        await conn.execute(
+          "INSERT INTO parent_account_contacts (parent_account_id, contact_type, contact_value, is_primary, verified_at) VALUES (?, 'email', ?, 1, NULL)",
+          [parentAccountId, email]
+        );
+      }
+    }
+
+    // A newly added parent is the primary contact for the selected student.
+    await conn.execute(
+      'UPDATE parent_student_relationships SET is_primary = 0 WHERE student_id = ? AND school_id = ?',
+      [studentId, req.params.schoolId]
+    );
+    await conn.execute(
+      `INSERT INTO parent_student_relationships
+         (parent_account_id, student_id, school_id, relationship_type, is_primary, status)
+       VALUES (?, ?, ?, ?, 1, 'active')
+       ON DUPLICATE KEY UPDATE
+         relationship_type = VALUES(relationship_type), is_primary = 1, status = 'active'`,
+      [parentAccountId, studentId, req.params.schoolId, relationshipType]
+    );
+    await conn.execute(
+      'INSERT IGNORE INTO student_parent_map (student_id, parent_phone) VALUES (?, ?)',
+      [studentId, phone]
+    );
+
+    await conn.commit();
+    return res.status(201).json({
+      created_or_reused: true,
+      parent_account_id: parentAccountId,
+      student_id: studentId,
+      phone,
+      email: email || null
+    });
+  } catch (err) {
+    await conn.rollback();
+    if (err && err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'A parent account with these details already exists. Refresh and try again.' });
+    }
+    console.error('[SCHOOL HEAD CREATE PARENT]', err.message);
+    return res.status(500).json({ error: 'Unable to create or link the parent account.' });
+  } finally {
+    conn.release();
+  }
+});
+
 // Parent contacts for this school. Headteacher access is scoped to linked students.
 router.get('/:schoolId/parents', async (req, res) => {
   const head = await requireSchoolManager(req, res);
@@ -793,7 +945,7 @@ router.put('/:schoolId/students/:studentId', async (req, res) => {
   if (!head) return;
 
   const { full_name, class_id, gender, date_of_birth, admission_number, nemis_number, admission_date,
-          guardian_name, guardian_phone, guardian_relationship, guardian_email, address,
+          guardian_name, guardian_phone, guardian_relationship, guardian_email, primary_parent_account_id, enrollment_status, address,
           religion, nationality, medical_notes, special_needs, previous_school } = req.body;
 
   const conn = await req.db.getConnection();
@@ -815,9 +967,51 @@ router.put('/:schoolId/students/:studentId', async (req, res) => {
     for (const [key, val] of Object.entries({
       full_name, class_id, gender, date_of_birth, admission_number, nemis_number, admission_date,
       guardian_name, guardian_phone, guardian_relationship, address,
-      religion, nationality, medical_notes, special_needs, previous_school
+      religion, nationality, medical_notes, special_needs, previous_school, enrollment_status
     })) {
       if (val !== undefined) { fields.push(`${key} = ?`); params.push(val); }
+    }
+
+    if (enrollment_status !== undefined && !['Active', 'Inactive'].includes(String(enrollment_status))) {
+      await conn.rollback();
+      return res.status(400).json({ error: "enrollment_status must be 'Active' or 'Inactive'." });
+    }
+
+    if (primary_parent_account_id !== undefined && primary_parent_account_id !== null && String(primary_parent_account_id).trim() !== '') {
+      const accountId = Number(primary_parent_account_id);
+      if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+        await conn.rollback();
+        return res.status(400).json({ error: 'Select a valid parent account.' });
+      }
+      const [studentRows] = await conn.execute(
+        'SELECT student_id FROM students WHERE student_id = ? AND school_id = ? LIMIT 1 FOR UPDATE',
+        [req.params.studentId, req.params.schoolId]
+      );
+      const [parentRows] = await conn.execute(
+        'SELECT parent_account_id, canonical_parent_phone FROM parent_accounts WHERE parent_account_id = ? LIMIT 1 FOR UPDATE',
+        [accountId]
+      );
+      if (!studentRows.length || !parentRows.length) {
+        await conn.rollback();
+        return res.status(404).json({ error: 'Student or selected parent account was not found in this school.' });
+      }
+      await conn.execute(
+        'UPDATE parent_student_relationships SET is_primary = 0 WHERE student_id = ? AND school_id = ?',
+        [req.params.studentId, req.params.schoolId]
+      );
+      await conn.execute(
+        `INSERT INTO parent_student_relationships
+           (parent_account_id, student_id, school_id, relationship_type, is_primary, status)
+         VALUES (?, ?, ?, ?, 1, 'active')
+         ON DUPLICATE KEY UPDATE relationship_type = VALUES(relationship_type), is_primary = 1, status = 'active'`,
+        [accountId, req.params.studentId, req.params.schoolId, guardian_relationship || 'Parent/Guardian']
+      );
+      if (parentRows[0].canonical_parent_phone) {
+        await conn.execute(
+          'INSERT IGNORE INTO student_parent_map (student_id, parent_phone) VALUES (?, ?)',
+          [req.params.studentId, parentRows[0].canonical_parent_phone]
+        );
+      }
     }
 
     if (guardian_email !== undefined) {
