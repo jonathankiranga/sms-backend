@@ -67,7 +67,7 @@ router.post('/homework', wrap(async (req, res) => {
     ? [...new Set(req.body.student_ids.map(value => String(value).trim()).filter(Boolean))]
     : [];
   const issuedAt = req.body.issued_at || new Date().toISOString().slice(0, 10);
-  const dueAt = req.body.due_at || null;
+  const dueAt = req.body.due_at ? String(req.body.due_at).replace('T', ' ') : null;
 
   if (!title || !classId || !Number.isInteger(classId)) {
     return res.status(400).json({ error: 'Title and class are required' });
