@@ -551,26 +551,36 @@ router.post('/:schoolId/parents/:parentAccountId/send-portal-link', async (req, 
     const [rows] = await req.db.execute(
       `SELECT COALESCE(NULLIF(pp.full_name, ''), NULLIF(pa.full_name, ''), 'Parent') AS parent_name,
               c.contact_value AS email,
-              s.school_name
+              s.school_name,
+              COUNT(DISTINCT st.student_id) AS linked_student_count,
+              COUNT(DISTINCT CASE
+                WHEN r.status = 'active' AND st.enrollment_status = 'Active'
+                THEN st.student_id END) AS portal_eligible_count
        FROM parent_accounts pa
        LEFT JOIN parent_profiles pp
          ON pp.parent_account_id = pa.parent_account_id
         AND pp.parent_phone = pa.canonical_parent_phone
        JOIN parent_student_relationships r
          ON r.parent_account_id = pa.parent_account_id
-        AND r.school_id = ? AND r.status = 'active'
+        AND r.school_id = ?
        JOIN students st
          ON st.student_id = r.student_id AND st.school_id = r.school_id
-        AND st.enrollment_status = 'Active'
        JOIN schools s ON s.school_id = r.school_id
        LEFT JOIN parent_account_contacts c
          ON c.parent_account_id = pa.parent_account_id
         AND c.contact_type = 'email' AND c.is_primary = 1
        WHERE pa.parent_account_id = ?
+       GROUP BY pa.parent_account_id, pp.full_name, pa.full_name,
+                c.contact_value, s.school_name
        LIMIT 1`,
       [req.params.schoolId, accountId]
     );
-    if (!rows.length) return res.status(404).json({ error: 'Parent is not linked to this school.' });
+    if (!rows.length) return res.status(404).json({ error: 'This parent account has no student relationship in this school.' });
+    if (Number(rows[0].portal_eligible_count) === 0) {
+      return res.status(409).json({
+        error: 'The parent is linked to this school, but none of the linked students currently has both an active parent relationship and Active enrollment. Reactivate the parent–student link and/or set the student enrollment status to Active.'
+      });
+    }
     const email = String(rows[0].email || '').trim().toLowerCase();
     if (!email) return res.status(409).json({ error: 'This parent has no email address. Add one first.' });
 
