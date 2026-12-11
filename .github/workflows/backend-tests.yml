@@ -6,6 +6,7 @@ on:
       - main
       - fix/cbc-school-onboarding-readiness
       - feature/global-identities-school-memberships
+      - feature/homework-assignments
   pull_request:
     branches:
       - main
