@@ -360,7 +360,7 @@ async function runMigrationsIfNeeded() {
       '20260811_attendance_alert_dedup.sql',
       '20260904_headteacher_terms.sql',
       '20261211_homework_assignments.sql',
-      '20261212_homework_media_expiry.sql',
+      '20261211_homework_media_expiry.sql',
       'migration_fees.sql',
       'migration_merchants.sql',
       'migration_settings.sql'
