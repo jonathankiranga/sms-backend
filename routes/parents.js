@@ -640,28 +640,47 @@ router.post('/upgrade', requireParentSession, wrap(async (req, res) => {
     if (profileRows.length) billingPhone = profileRows[0].parent_phone;
   }
 
-  // Every subscription payment is scoped to one school, including legacy
-  // sessions. A global parent must never be charged for children elsewhere.
-  const scopeSql = ' AND s.school_id = ?';
-  const scopeParams = [school_id];
+  // Every subscription payment is scoped to one school. Resolve both the
+  // consolidated parent relationship and legacy phone-based parent links.
+  // Neither relationship status nor student enrollment status determines
+  // whether a linked child is billable.
   let childRows;
   if (req.parentAccountId) {
     [childRows] = await req.db.execute(
-      `SELECT s.student_id, s.school_id, sc.premium_payment_model
-       FROM parent_student_relationships r
-       JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
-       JOIN schools sc ON sc.school_id = r.school_id
-       WHERE r.parent_account_id = ?${school_id ? ' AND s.school_id = ?' : ''}`,
-      [req.parentAccountId, school_id]
+      `SELECT DISTINCT s.student_id, s.school_id, sc.premium_payment_model
+       FROM students s
+       JOIN schools sc ON sc.school_id = s.school_id
+       WHERE s.school_id = ? AND (
+         EXISTS (
+           SELECT 1 FROM parent_student_relationships r
+           WHERE r.parent_account_id = ? AND r.student_id = s.student_id
+             AND r.school_id = s.school_id
+         )
+         OR EXISTS (
+           SELECT 1 FROM student_parent_map m
+           WHERE m.student_id = s.student_id
+             AND CASE
+               WHEN CHAR_LENGTH(REPLACE(REPLACE(REPLACE(TRIM(m.parent_phone), ' ', ''), '-', ''), '+', '')) = 10
+                 AND LEFT(REPLACE(REPLACE(REPLACE(TRIM(m.parent_phone), ' ', ''), '-', ''), '+', ''), 1) = '0'
+                 THEN CONCAT('254', SUBSTRING(REPLACE(REPLACE(REPLACE(TRIM(m.parent_phone), ' ', ''), '-', ''), '+', ''), 2))
+               WHEN CHAR_LENGTH(REPLACE(REPLACE(REPLACE(TRIM(m.parent_phone), ' ', ''), '-', ''), '+', '')) = 9
+                 AND LEFT(REPLACE(REPLACE(REPLACE(TRIM(m.parent_phone), ' ', ''), '-', ''), '+', ''), 1) IN ('1', '7')
+                 THEN CONCAT('254', REPLACE(REPLACE(REPLACE(TRIM(m.parent_phone), ' ', ''), '-', ''), '+', ''))
+               ELSE REPLACE(REPLACE(REPLACE(TRIM(m.parent_phone), ' ', ''), '-', ''), '+', '')
+             END = ?
+         )
+       )`,
+      [school_id, req.parentAccountId, billingPhone]
     );
   } else {
+    const scopeSql = ' AND s.school_id = ?';
     [childRows] = await req.db.execute(
-      `SELECT s.student_id, s.school_id, sc.premium_payment_model
+      `SELECT DISTINCT s.student_id, s.school_id, sc.premium_payment_model
        FROM students s
        JOIN student_parent_map m ON s.student_id = m.student_id
-       JOIN schools sc ON s.school_id = sc.school_id
+       JOIN schools sc ON sc.school_id = s.school_id
        WHERE m.parent_phone = ?${scopeSql}`,
-      [billingPhone, ...scopeParams]
+      [billingPhone, school_id]
     );
   }
 
@@ -678,7 +697,7 @@ router.post('/upgrade', requireParentSession, wrap(async (req, res) => {
 
   const childCount = childRows.length;
   if (childCount === 0) {
-    return res.status(400).json({ error: 'No active children are linked to this parent account at the selected school.' });
+    return res.status(400).json({ error: 'No parent–student links were found for this parent account in the selected school. No subscription payment was started.' });
   }
 
   const pricePerChild = await getPremiumPrice(req.db);
