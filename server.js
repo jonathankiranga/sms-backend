@@ -358,6 +358,7 @@ async function runMigrationsIfNeeded() {
       '20260807_add_mpesa_callback_key.sql',
       '20260811_attendance_alert_dedup.sql',
       '20260904_headteacher_terms.sql',
+      '20261211_homework_assignments.sql',
       'migration_fees.sql',
       'migration_merchants.sql',
       'migration_settings.sql'
