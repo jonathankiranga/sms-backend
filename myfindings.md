@@ -437,3 +437,116 @@ These are source revisions observed during this review. They do not establish th
 The backend repository's `headteacher/headteacher.html` is not the current Headteacher application. It is a small placeholder page stating that the Headteacher UI has moved to a dedicated frontend application and that the frontend authenticates through the OTP/session flow before calling the `/api/school-head` endpoints.
 
 Therefore, the backend repository alone is insufficient to document the actual Parents & Contacts screens, student edit form, and school-management navigation. The API contracts and data operations are now documented above, but the corresponding frontend repository still needs to be identified and reviewed before describing the complete user interface. I will not infer the screen layout from API route names.
+
+
+## 23. Subscription feature audit — scope and source revisions
+
+This pass specifically evaluates the Parent Portal parent-paid subscription flow, not every school fee, Bazar, vendor, sponsored-parent or school-paid payment route. The main path traced is:
+
+1. Authenticated parent selects a school in the Parent Portal.
+2. `POST /api/parents/upgrade` verifies the phone against the OTP session and requires an explicit school ID.
+3. Backend resolves the parent's canonical phone and counts active linked learners at that school.
+4. Server reads the configured `app_settings.premium_price` and calculates the amount; browser-supplied amount is not trusted.
+5. Backend checks whether prepaid credit can activate a term, otherwise creates a pending `payment_ledger` row with the selected school ID.
+6. Backend sends Daraja STK Push and stores the returned `CheckoutRequestID`.
+7. Daraja callback is correlated to the pending ledger row, callback amount is checked, and the subscription is applied.
+8. Parent Portal polls payment status and refreshes the consolidated dashboard.
+9. Assessment report access checks the paid subscription for the learner's school, unless the school pays.
+
+Source files reviewed in this audit:
+- `routes/parents.js` — blob `9d494c712f2e863870b2806ab3f4ae32ff366e7a`.
+- `routes/payments.js` — blob `b530a3570a6022631a6d41820092df1889277ec8`.
+- `lib/subscriptions.js` — blob `f4edbff22bb27ee4aac7669c2340f8a3665464e5`.
+- `lib/premium-pricing.js` — blob `6e3112022670191be0863cdc984fbeab1c80aa60`.
+- `lib/mpesa-callback.js` — blob `e0d2fcf80e7547b2b0a62e14d54125b37744bbff`.
+- `services/mpesa.js` — blob `09e809a823e8bcf48ea330e3205b1bc4b5bbb900`.
+- `lib/config.js` — current source fetched during this review.
+- `scripts/20260728_premium_subscriptions.sql` — blob `46af34424a5a0716af2ca445c9209a4d97afca70`.
+- `scripts/20261128_mpesa_callback_idempotency.sql` — migration fetched during this review.
+- `scripts/20261130_bazar_sponsored_parent_subscriptions.sql` — migration fetched during this review.
+- Parent Portal `src/pages/ParentPortal.jsx` — blob `35e9be871eca5212fd066c95dd531ea66c35d332`.
+
+## 24. Subscription safeguards confirmed in source
+
+The following are genuine controls in the current source, not assumptions:
+
+- Parent-initiated upgrade requires a verified parent session and the supplied phone must match the session phone.
+- The parent must select a school. The backend validates active linked learners within that school and does not allocate a global multi-school payment to an arbitrary first school.
+- Price is read server-side from `app_settings.premium_price`; missing, non-integer, non-positive or invalid configuration fails closed.
+- Parent-initiated charge amount is calculated server-side from the configured price and active learner count in the selected school.
+- School-paid mode is checked before charging the parent.
+- Callback processing is correlated by Daraja `CheckoutRequestID`; successful callbacks require a positive amount and receipt.
+- Callback amount is checked against the pending ledger amount; school context is also compared where callback route context is supplied.
+- The callback event is locked by checkout ID in a transaction. A completed callback is acknowledged without applying the subscription again.
+- Migration `20261128_mpesa_callback_idempotency.sql` creates a primary key on checkout ID and a unique key on M-Pesa receipt number.
+- Subscription allocation and callback status updates are performed in the callback transaction. An allocation failure rolls back and leaves the callback retryable/unmatched rather than acknowledging it as applied.
+- Prepaid activation debits the wallet and creates the subscription and ledger record inside a database transaction.
+- Subscription expiry extension uses the later of the current time and the existing unexpired school subscription expiry, then advances through configured school term boundaries.
+- The assessment report middleware checks parent relationship permission and the subscription for the learner's specific school; it does not rely solely on a profile-wide premium flag.
+- The subscription tests include school-scope, multi-school selection, underpayment, early renewal, sponsored-account and prepaid-balance cases.
+
+These safeguards are substantial. They do not, by themselves, establish that every timing, database-state and production configuration scenario is correct.
+
+## 25. Confirmed subscription/payment concerns requiring resolution
+
+### 25.1 STK query can tell the browser "completed" before the subscription has been applied
+
+In `GET /api/parents/payment-status`, when the ledger still says `STK_PENDING`, the backend can query Daraja. If Daraja returns `ResultCode = 0`, the route immediately returns `{ status: 'completed' }`.
+
+That branch does not:
+- lock and retrieve the pending ledger row for allocation;
+- call `applyParentPayment`;
+- mark the ledger `STK_COMPLETED`;
+- mark the callback event completed; or
+- verify that a paid `premium_subscriptions` row now exists.
+
+The Parent Portal treats `status === 'completed'` as subscription activation, displays a success message, and sets its premium state before refreshing the dashboard. The dashboard refresh may later correct the entitlement state, but the success message has already been displayed.
+
+This creates a real reconciliation gap if Daraja confirms payment but the callback has not yet successfully applied it. In particular, if callback allocation failed and the callback remains `unmatched`, the STK query can still report completed while the subscription is not active. The callback error path does not set the ledger to `STK_PAID_UNAPPLIED`; it leaves the ledger pending and the callback unmatched. The status endpoint's `paid_unapplied` response branch therefore does not cover this parent STK-query-success case.
+
+**Assessment:** Confirmed source-level consistency gap. Daraja confirmation and subscription activation are being treated as equivalent in this polling branch, although they are separate states.
+
+### 25.2 Subscription allocation recalculates the purchase price and learner count after payment
+
+At initiation, `routes/parents.js` calculates the ledger amount from the current configured price and the active linked learner count. It persists the total amount and school ID, but does not persist the price-per-child or billable learner-count snapshot used for that quote.
+
+When the callback arrives, `applyParentPayment` calls `getTermPrice` again. That function re-reads both the current configured price and the current active linked learner count. It then compares the confirmed amount against this newly calculated term price.
+
+Consequently, if the configured price or active learner relationships change between STK initiation and callback processing, the amount originally accepted by Daraja can be rejected by the allocation logic. The callback transaction then rolls back and remains unmatched, even though the parent paid the original ledger amount. A later retry will continue to recalculate against the changed values until the discrepancy is resolved.
+
+**Assessment:** Confirmed design risk. The pending transaction does not preserve all billing inputs needed to reproduce the original purchase decision. This requires a defined policy for whether the initiation-time quote or callback-time learner state governs the paid transaction.
+
+### 25.3 Unauthenticated premium-status endpoint exposes account and wallet information
+
+`GET /api/parents/premium-status/:phone` is registered without `requireParentSession`. Its response includes registration/premium state, expiry, child count, subscription total and `prepaid_balance`.
+
+The route comment says it is intended for the pre-login renewal/locked UI, which explains why it is unauthenticated, but the prepaid wallet balance and account subscription details are still returned based only on a supplied phone number.
+
+**Assessment:** Confirmed information-disclosure concern. The endpoint should be assessed separately for the minimum information genuinely needed before OTP and whether wallet balance/expiry should be withheld until authentication.
+
+### 25.4 Daraja transaction-type configuration differs from the stated deployment requirement
+
+The checked-in `services/mpesa.js` uses `TransactionType: 'CustomerBuyGoodsOnline'`, sets `PartyB` from `MPESA_TILL_NUMBER`, and treats that till number as mandatory in production. The checked-in `.env.example` also documents `MPESA_TILL_NUMBER`.
+
+The user previously specified that the intended Daraja configuration uses `MPESA_SHORTCODE=7080627` and asked not to rely on `MPESA_TILL_NUMBER`. This is a mismatch between the requested configuration and the checked-in implementation. The correct Daraja transaction type and PartyB value must match the actual shortcode product configured by Safaricom; this cannot be safely inferred from the shortcode alone.
+
+The user has previously reported receiving live STK prompts, so this source observation does not prove that the deployed flow is currently unable to initiate payments. It does mean the repository implementation and the stated configuration requirement have not yet been reconciled.
+
+## 26. Payment test-suite reliability
+
+The repository's `tests/mpesa-callback.test.js` contains two statically identifiable problems in its current form:
+
+1. Its `fakeDb` helper destructures an object parameter, but the delayed-callback test calls `fakeDb(null, [], [...])`. Passing `null` to that destructuring parameter throws a `TypeError` before the callback test can run.
+2. The helper looks for the exact SQL substring `SELECT txn_id, parent_phone, amount, school_id FROM payment_ledger`. The current callback implementation selects `parent_account_id` between `parent_phone` and `amount`, so that fake database matcher does not recognise the current query and does not return the configured pending rows.
+
+These are defects in the test harness, not proof that the live callback implementation itself fails. They do mean the callback tests cannot currently be treated as reliable evidence that the current callback path passes.
+
+The GitHub Actions workflow `Backend tests` was observed failing for the latest documentation-only commit `e817693dff0f3cdbf94176c479659a4695f68543`. GitHub reported a failed job with no step details available through the retrieved job record; the job log download was unavailable. The failure cause is therefore not established from that run, and it must not be attributed to the subscription tests without a usable log or a fresh local run.
+
+## 27. What is and is not proven
+
+**Established from source:** the main parent-paid flow has strong school scoping, server-side pricing, callback correlation, receipt uniqueness, transaction handling and school-specific report entitlement checks.
+
+**Not yet established:** successful end-to-end execution against the actual deployed database and live Daraja account; whether production environment variables and transaction type match the intended Safaricom shortcode product; whether the deployed schema has all required migrations/indexes; and whether the full automated test suite passes.
+
+**Current audit conclusion:** the subscription feature cannot be certified as 100% sound from the reviewed source. The STK-query/activation state gap and the callback-time repricing/recount issue are material items requiring resolution. The unauthenticated premium-status response and Daraja configuration mismatch also require review. No application code has been changed during this audit.
