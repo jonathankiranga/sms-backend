@@ -147,6 +147,25 @@ router.post('/homework', wrap(async (req, res) => {
   res.status(201).json({ assignment_id: assignmentId, status: 'draft' });
 }));
 
+// GET /api/teachers/homework/options — school-scoped classes, learning areas and active students.
+router.get('/homework/options', wrap(async (req, res) => {
+  const [classes] = await req.db.execute(
+    'SELECT class_id, class_name, stream, level_name, academic_year FROM classes WHERE school_id = ? ORDER BY academic_year DESC, class_name, stream',
+    [req.staff.school_id]
+  );
+  const [areas] = await req.db.execute(
+    'SELECT area_id, level_name, area_name FROM learning_areas WHERE school_id = ? ORDER BY level_name, area_name',
+    [req.staff.school_id]
+  );
+  const [students] = await req.db.execute(
+    `SELECT student_id, full_name, class_id FROM students
+     WHERE school_id = ? AND enrollment_status = 'Active'
+     ORDER BY class_id, full_name`,
+    [req.staff.school_id]
+  );
+  res.json({ classes, learning_areas: areas, students });
+}));
+
 // GET /api/teachers/homework/:id — assignment and recipient list.
 router.get('/homework/:id', wrap(async (req, res) => {
   const assignmentId = Number(req.params.id);
