@@ -1,0 +1,216 @@
+const express = require('express');
+const router = express.Router();
+const { requireStaffSession } = require('../lib/staffAuth');
+
+router.use(requireStaffSession);
+
+const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const allowedRoles = new Set(['teacher', 'head', 'school_admin']);
+
+function canManage(req, assignment) {
+  return req.staff.role === 'head' || req.staff.role === 'school_admin' ||
+    assignment.teacher_id === req.staff.teacher_id;
+}
+
+async function getAssignment(db, assignmentId, schoolId) {
+  const [rows] = await db.execute(
+    `SELECT a.*, c.class_name, la.area_name, t.full_name AS teacher_name
+     FROM homework_assignments a
+     JOIN classes c ON c.class_id = a.class_id AND c.school_id = a.school_id
+     LEFT JOIN learning_areas la ON la.area_id = a.area_id AND la.school_id = a.school_id
+     JOIN teachers t ON t.teacher_id = a.teacher_id AND t.school_id = a.school_id
+     WHERE a.assignment_id = ? AND a.school_id = ? LIMIT 1`,
+    [assignmentId, schoolId]
+  );
+  return rows[0] || null;
+}
+
+// GET /api/teachers/homework — assignments in the authenticated teacher's school.
+router.get('/homework', wrap(async (req, res) => {
+  const { class_id, status } = req.query;
+  let sql = `SELECT a.assignment_id, a.title, a.instructions, a.class_id, a.area_id,
+                    a.issued_at, a.due_at, a.status, a.created_at, a.updated_at,
+                    c.class_name, la.area_name, t.full_name AS teacher_name,
+                    COUNT(r.recipient_id) AS recipient_count,
+                    SUM(r.viewed_at IS NOT NULL) AS viewed_count
+             FROM homework_assignments a
+             JOIN classes c ON c.class_id = a.class_id AND c.school_id = a.school_id
+             LEFT JOIN learning_areas la ON la.area_id = a.area_id AND la.school_id = a.school_id
+             JOIN teachers t ON t.teacher_id = a.teacher_id
+             LEFT JOIN homework_recipients r ON r.assignment_id = a.assignment_id
+             WHERE a.school_id = ?`;
+  const params = [req.staff.school_id];
+  if (req.staff.role === 'teacher') {
+    sql += ' AND a.teacher_id = ?';
+    params.push(req.staff.teacher_id);
+  }
+  if (class_id) { sql += ' AND a.class_id = ?'; params.push(class_id); }
+  if (status && ['draft', 'published', 'withdrawn'].includes(status)) {
+    sql += ' AND a.status = ?'; params.push(status);
+  }
+  sql += ' GROUP BY a.assignment_id ORDER BY a.created_at DESC';
+  const [rows] = await req.db.execute(sql, params);
+  res.json({ assignments: rows });
+}));
+
+// POST /api/teachers/homework — create a draft and resolve its recipients.
+router.post('/homework', wrap(async (req, res) => {
+  if (!allowedRoles.has(req.staff.role)) {
+    return res.status(403).json({ error: 'Your staff role cannot create homework' });
+  }
+  const title = String(req.body.title || '').trim();
+  const instructions = String(req.body.instructions || '').trim();
+  const classId = Number(req.body.class_id);
+  const areaId = req.body.area_id ? Number(req.body.area_id) : null;
+  const recipientMode = req.body.recipient_mode === 'selected' ? 'selected' : 'class';
+  const studentIds = Array.isArray(req.body.student_ids)
+    ? [...new Set(req.body.student_ids.map(value => String(value).trim()).filter(Boolean))]
+    : [];
+  const issuedAt = req.body.issued_at || new Date().toISOString().slice(0, 10);
+  const dueAt = req.body.due_at || null;
+
+  if (!title || !classId || !Number.isInteger(classId)) {
+    return res.status(400).json({ error: 'Title and class are required' });
+  }
+  if (title.length > 180) return res.status(400).json({ error: 'Title must be 180 characters or fewer' });
+  if (recipientMode === 'selected' && !studentIds.length) {
+    return res.status(400).json({ error: 'Select at least one student' });
+  }
+  if (dueAt && Number.isNaN(Date.parse(dueAt))) {
+    return res.status(400).json({ error: 'Enter a valid due date and time' });
+  }
+
+  const [classes] = await req.db.execute(
+    'SELECT class_id FROM classes WHERE class_id = ? AND school_id = ? LIMIT 1',
+    [classId, req.staff.school_id]
+  );
+  if (!classes.length) return res.status(403).json({ error: 'The selected class does not belong to your school' });
+
+  if (areaId) {
+    const [areas] = await req.db.execute(
+      'SELECT area_id FROM learning_areas WHERE area_id = ? AND school_id = ? LIMIT 1',
+      [areaId, req.staff.school_id]
+    );
+    if (!areas.length) return res.status(403).json({ error: 'The selected learning area does not belong to your school' });
+  }
+
+  const connection = await req.db.getConnection();
+  let assignmentId;
+  try {
+    await connection.beginTransaction();
+    const [insert] = await connection.execute(
+      `INSERT INTO homework_assignments
+       (school_id, teacher_id, class_id, area_id, title, instructions, issued_at, due_at, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft')`,
+      [req.staff.school_id, req.staff.teacher_id, classId, areaId, title, instructions || null, issuedAt, dueAt]
+    );
+    assignmentId = insert.insertId;
+
+    let recipients;
+    if (recipientMode === 'class') {
+      [recipients] = await connection.execute(
+        `SELECT student_id FROM students
+         WHERE school_id = ? AND class_id = ? AND enrollment_status = 'Active'`,
+        [req.staff.school_id, classId]
+      );
+    } else {
+      const placeholders = studentIds.map(() => '?').join(',');
+      [recipients] = await connection.execute(
+        `SELECT student_id FROM students
+         WHERE school_id = ? AND class_id = ? AND enrollment_status = 'Active'
+           AND student_id IN (${placeholders})`,
+        [req.staff.school_id, classId, ...studentIds]
+      );
+      if (recipients.length !== studentIds.length) {
+        throw Object.assign(new Error('One or more selected students are not active in this class and school'), { statusCode: 400 });
+      }
+    }
+
+    if (!recipients.length) {
+      throw Object.assign(new Error('There are no active students in the selected class'), { statusCode: 400 });
+    }
+    for (const recipient of recipients) {
+      await connection.execute(
+        'INSERT INTO homework_recipients (assignment_id, student_id) VALUES (?, ?)',
+        [assignmentId, recipient.student_id]
+      );
+    }
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+    throw error;
+  } finally {
+    connection.release();
+  }
+
+  res.status(201).json({ assignment_id: assignmentId, status: 'draft' });
+}));
+
+// GET /api/teachers/homework/:id — assignment and recipient list.
+router.get('/homework/:id', wrap(async (req, res) => {
+  const assignmentId = Number(req.params.id);
+  if (!Number.isInteger(assignmentId) || assignmentId < 1) return res.status(400).json({ error: 'Invalid assignment ID' });
+  const assignment = await getAssignment(req.db, assignmentId, req.staff.school_id);
+  if (!assignment) return res.status(404).json({ error: 'Homework not found' });
+  if (!canManage(req, assignment) && req.staff.role === 'teacher') {
+    return res.status(403).json({ error: 'You cannot access another teacher’s assignment' });
+  }
+  const [recipients] = await req.db.execute(
+    `SELECT r.student_id, s.full_name, r.viewed_at
+     FROM homework_recipients r JOIN students s ON s.student_id = r.student_id
+     WHERE r.assignment_id = ? ORDER BY s.full_name`,
+    [assignmentId]
+  );
+  res.json({ assignment, recipients });
+}));
+
+// PUT /api/teachers/homework/:id — edit assignment details while it is a draft or published.
+router.put('/homework/:id', wrap(async (req, res) => {
+  const assignmentId = Number(req.params.id);
+  const assignment = await getAssignment(req.db, assignmentId, req.staff.school_id);
+  if (!assignment) return res.status(404).json({ error: 'Homework not found' });
+  if (!canManage(req, assignment)) return res.status(403).json({ error: 'You cannot edit another teacher’s assignment' });
+  if (assignment.status === 'withdrawn') return res.status(409).json({ error: 'Withdrawn homework cannot be edited' });
+
+  const title = String(req.body.title || '').trim();
+  const instructions = String(req.body.instructions || '').trim();
+  if (!title) return res.status(400).json({ error: 'Title is required' });
+  if (title.length > 180) return res.status(400).json({ error: 'Title must be 180 characters or fewer' });
+  const dueAt = req.body.due_at || null;
+  if (dueAt && Number.isNaN(Date.parse(dueAt))) return res.status(400).json({ error: 'Enter a valid due date and time' });
+
+  await req.db.execute(
+    'UPDATE homework_assignments SET title = ?, instructions = ?, due_at = ?, updated_at = NOW() WHERE assignment_id = ? AND school_id = ?',
+    [title, instructions || null, dueAt, assignmentId, req.staff.school_id]
+  );
+  res.json({ updated: true });
+}));
+
+router.post('/homework/:id/publish', wrap(async (req, res) => {
+  const assignment = await getAssignment(req.db, Number(req.params.id), req.staff.school_id);
+  if (!assignment) return res.status(404).json({ error: 'Homework not found' });
+  if (!canManage(req, assignment)) return res.status(403).json({ error: 'You cannot publish another teacher’s assignment' });
+  if (assignment.status !== 'draft') return res.status(409).json({ error: 'Only draft homework can be published' });
+  const [recipients] = await req.db.execute('SELECT COUNT(*) AS total FROM homework_recipients WHERE assignment_id = ?', [assignment.assignment_id]);
+  if (!Number(recipients[0]?.total)) return res.status(409).json({ error: 'Homework has no recipients' });
+  await req.db.execute(
+    "UPDATE homework_assignments SET status = 'published', published_at = NOW(), updated_at = NOW() WHERE assignment_id = ? AND school_id = ?",
+    [assignment.assignment_id, req.staff.school_id]
+  );
+  res.json({ published: true });
+}));
+
+router.post('/homework/:id/withdraw', wrap(async (req, res) => {
+  const assignment = await getAssignment(req.db, Number(req.params.id), req.staff.school_id);
+  if (!assignment) return res.status(404).json({ error: 'Homework not found' });
+  if (!canManage(req, assignment)) return res.status(403).json({ error: 'You cannot withdraw another teacher’s assignment' });
+  if (assignment.status === 'withdrawn') return res.json({ withdrawn: true });
+  await req.db.execute(
+    "UPDATE homework_assignments SET status = 'withdrawn', withdrawn_at = NOW(), updated_at = NOW() WHERE assignment_id = ? AND school_id = ?",
+    [assignment.assignment_id, req.staff.school_id]
+  );
+  res.json({ withdrawn: true });
+}));
+
+module.exports = router;
