@@ -2,6 +2,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const router = express.Router();
+const { hasActiveParentDemoAccess } = require('../lib/parentDemoAccess');
 
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
@@ -52,8 +53,8 @@ async function requireSubscribedParent(req, res, next) {
          LIMIT 1`,
         [session.parent_account_id, child.school_id]
       );
-      if (!subscriptions.length) {
-        return res.status(403).json({ error: 'An active subscription is required to access the Parent Portal' });
+      if (!subscriptions.length && !(await hasActiveParentDemoAccess(req.db, session.parent_account_id, child.school_id))) {
+        return res.status(403).json({ error: 'An active subscription or administrator-authorized demo access is required to access the Parent Portal' });
       }
     }
 
