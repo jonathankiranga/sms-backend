@@ -549,10 +549,7 @@ router.post('/:schoolId/parents/:parentAccountId/send-portal-link', async (req, 
       `SELECT COALESCE(NULLIF(pp.full_name, ''), NULLIF(pa.full_name, ''), 'Parent') AS parent_name,
               c.contact_value AS email,
               s.school_name,
-              COUNT(DISTINCT st.student_id) AS linked_student_count,
-              COUNT(DISTINCT CASE
-                WHEN r.status = 'active' AND st.enrollment_status = 'Active'
-                THEN st.student_id END) AS portal_eligible_count
+              COUNT(DISTINCT st.student_id) AS linked_student_count
        FROM parent_accounts pa
        LEFT JOIN parent_profiles pp
          ON pp.parent_account_id = pa.parent_account_id
@@ -573,11 +570,6 @@ router.post('/:schoolId/parents/:parentAccountId/send-portal-link', async (req, 
       [req.params.schoolId, accountId]
     );
     if (!rows.length) return res.status(404).json({ error: 'This parent account has no student relationship in this school.' });
-    if (Number(rows[0].portal_eligible_count) === 0) {
-      return res.status(409).json({
-        error: 'The parent is linked to this school, but none of the linked students currently has both an active parent relationship and Active enrollment. Reactivate the parent–student link and/or set the student enrollment status to Active.'
-      });
-    }
     const email = String(rows[0].email || '').trim().toLowerCase();
     if (!email) return res.status(409).json({ error: 'This parent has no email address. Add one first.' });
 
