@@ -106,7 +106,8 @@ router.get('/', requireSubscribedParent, wrap(async (req, res) => {
     [req.homeworkChild.student_id, req.homeworkChild.school_id]
   ) : [[]];
   const [links] = rows.length ? await req.db.execute(
-    `SELECT hl.link_id, hl.assignment_id, hl.label, hl.url
+    `SELECT hl.link_id, hl.assignment_id, hl.label, hl.url,
+            (a.term_expires_at IS NOT NULL AND a.term_expires_at < CURDATE()) AS expired
      FROM homework_links hl
      JOIN homework_assignments a ON a.assignment_id = hl.assignment_id
      JOIN homework_recipients r ON r.assignment_id = a.assignment_id
