@@ -105,6 +105,21 @@ router.get('/', requireSubscribedParent, wrap(async (req, res) => {
      ORDER BY ha.created_at, ha.attachment_id`,
     [req.homeworkChild.student_id, req.homeworkChild.school_id]
   ) : [[]];
+  const [links] = rows.length ? await req.db.execute(
+    `SELECT hl.link_id, hl.assignment_id, hl.label, hl.url
+     FROM homework_links hl
+     JOIN homework_assignments a ON a.assignment_id = hl.assignment_id
+     JOIN homework_recipients r ON r.assignment_id = a.assignment_id
+     WHERE r.student_id = ? AND a.school_id = ? AND a.status = 'published'
+     ORDER BY hl.created_at, hl.link_id`,
+    [req.homeworkChild.student_id, req.homeworkChild.school_id]
+  ) : [[]];
+  const linksByAssignment = new Map();
+  for (const item of links) {
+    if (!linksByAssignment.has(item.assignment_id)) linksByAssignment.set(item.assignment_id, []);
+    linksByAssignment.get(item.assignment_id).push(item);
+  }
+
   const attachmentsByAssignment = new Map();
   for (const item of attachments) {
     if (!attachmentsByAssignment.has(item.assignment_id)) attachmentsByAssignment.set(item.assignment_id, []);
@@ -113,7 +128,7 @@ router.get('/', requireSubscribedParent, wrap(async (req, res) => {
 
   res.json({
     student: { student_id: req.homeworkChild.student_id, full_name: req.homeworkChild.full_name },
-    assignments: rows.map(row => ({ ...row, attachments: attachmentsByAssignment.get(row.assignment_id) || [] }))
+    assignments: rows.map(row => ({ ...row, attachments: attachmentsByAssignment.get(row.assignment_id) || [], links: linksByAssignment.get(row.assignment_id) || [] }))
   });
 }));
 
