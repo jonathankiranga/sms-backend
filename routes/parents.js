@@ -284,7 +284,7 @@ router.post('/verify-otp', wrap(async (req, res) => {
     `SELECT COUNT(DISTINCT r.student_id) AS cnt
      FROM parent_student_relationships r
      JOIN students s ON s.student_id = r.student_id
-     WHERE r.parent_account_id = ? AND r.status = 'active' AND s.enrollment_status = 'Active'`,
+     WHERE r.parent_account_id = ?`,
     [accountId]
   );
 
@@ -293,8 +293,7 @@ router.post('/verify-otp', wrap(async (req, res) => {
      FROM parent_student_relationships r
      JOIN students st ON st.student_id = r.student_id AND st.school_id = r.school_id
      JOIN schools s ON s.school_id = r.school_id
-     WHERE r.parent_account_id = ? AND r.status = 'active'
-       AND st.enrollment_status = 'Active'
+     WHERE r.parent_account_id = ?
      ORDER BY s.school_name`,
     [accountId]
   );
