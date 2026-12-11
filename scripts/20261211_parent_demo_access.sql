@@ -2,7 +2,7 @@
 -- These grants do not modify or fabricate paid subscription records.
 CREATE TABLE IF NOT EXISTS parent_portal_demo_access (
   demo_access_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  parent_account_id BIGINT NOT NULL,
+  parent_account_id BIGINT UNSIGNED NOT NULL,
   school_id CHAR(9) NOT NULL,
   granted_by VARCHAR(255) NOT NULL,
   grant_reason VARCHAR(500) NOT NULL,
