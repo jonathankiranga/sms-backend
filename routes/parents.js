@@ -1,5 +1,6 @@
 const express = require('express');
 const { getPremiumPrice } = require('../lib/premium-pricing');
+const { hasActiveParentDemoAccess } = require('../lib/parentDemoAccess');
 const crypto = require('crypto');
 const router = express.Router();
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -424,6 +425,7 @@ router.get('/account-dashboard', requireParentSession, wrap(async (req, res) => 
     const school = schoolRows[0];
     schoolEntry.payment_model = school?.premium_payment_model || 'parent';
     if (schoolEntry.payment_model === 'school') {
+      schoolEntry.demo_access = false;
       schoolEntry.premium_active = true;
     } else {
       const [subscriptionRows] = await req.db.execute(
@@ -436,7 +438,9 @@ router.get('/account-dashboard', requireParentSession, wrap(async (req, res) => 
          LIMIT 1`,
         [req.parentAccountId, schoolEntry.school_id]
       );
-      schoolEntry.premium_active = subscriptionRows.length > 0;
+      const demoAccess = await hasActiveParentDemoAccess(req.db, req.parentAccountId, schoolEntry.school_id);
+      schoolEntry.demo_access = demoAccess;
+      schoolEntry.premium_active = subscriptionRows.length > 0 || demoAccess;
     }
   }
 
