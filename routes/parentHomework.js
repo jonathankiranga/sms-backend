@@ -1,4 +1,6 @@
 const express = require('express');
+const fs = require('fs');
+const path = require('path');
 const router = express.Router();
 
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -79,7 +81,7 @@ router.get('/', requireSubscribedParent, wrap(async (req, res) => {
 
   const [rows] = await req.db.execute(
     `SELECT a.assignment_id, a.title, a.instructions, a.issued_at, a.due_at,
-            a.published_at, a.status, c.class_name, la.area_name,
+            a.published_at, a.status, a.term_expires_at, c.class_name, la.area_name,
             t.full_name AS teacher_name, r.viewed_at
      FROM homework_recipients r
      JOIN homework_assignments a ON a.assignment_id = r.assignment_id
@@ -93,10 +95,59 @@ router.get('/', requireSubscribedParent, wrap(async (req, res) => {
     [req.homeworkChild.student_id, req.homeworkChild.school_id]
   );
 
+  const [attachments] = rows.length ? await req.db.execute(
+    `SELECT ha.attachment_id, ha.assignment_id, ha.original_filename, ha.mime_type, ha.file_size
+     FROM homework_attachments ha
+     JOIN homework_assignments a ON a.assignment_id = ha.assignment_id
+     JOIN homework_recipients r ON r.assignment_id = a.assignment_id
+     WHERE r.student_id = ? AND a.school_id = ? AND a.status = 'published'
+       AND ha.status = 'available'
+       AND (a.term_expires_at IS NULL OR a.term_expires_at >= CURDATE())
+     ORDER BY ha.created_at, ha.attachment_id`,
+    [req.homeworkChild.student_id, req.homeworkChild.school_id]
+  ) : [[]];
+  const attachmentsByAssignment = new Map();
+  for (const item of attachments) {
+    if (!attachmentsByAssignment.has(item.assignment_id)) attachmentsByAssignment.set(item.assignment_id, []);
+    attachmentsByAssignment.get(item.assignment_id).push(item);
+  }
+
   res.json({
     student: { student_id: req.homeworkChild.student_id, full_name: req.homeworkChild.full_name },
-    assignments: rows
+    assignments: rows.map(row => ({ ...row, attachments: attachmentsByAssignment.get(row.assignment_id) || [] }))
   });
+}));
+
+
+// Parent attachment download. The same active relationship and school-scoped
+// subscription gate used by the Parent Portal applies to every download.
+router.get('/:assignmentId/attachments/:attachmentId', requireSubscribedParent, wrap(async (req, res) => {
+  const assignmentId = Number(req.params.assignmentId);
+  const attachmentId = Number(req.params.attachmentId);
+  if (!Number.isInteger(assignmentId) || assignmentId < 1 || !Number.isInteger(attachmentId) || attachmentId < 1) {
+    return res.status(400).json({ error: 'Invalid homework attachment' });
+  }
+  const [rows] = await req.db.execute(
+    `SELECT ha.original_filename, ha.storage_path, ha.mime_type
+     FROM homework_attachments ha
+     JOIN homework_assignments a ON a.assignment_id = ha.assignment_id AND a.school_id = ha.school_id
+     JOIN homework_recipients r ON r.assignment_id = a.assignment_id
+     WHERE ha.attachment_id = ? AND ha.assignment_id = ?
+       AND r.student_id = ? AND a.school_id = ?
+       AND a.status = 'published' AND ha.status = 'available'
+       AND (a.term_expires_at IS NULL OR a.term_expires_at >= CURDATE())
+     LIMIT 1`,
+    [attachmentId, assignmentId, req.homeworkChild.student_id, req.homeworkChild.school_id]
+  );
+  if (!rows.length) return res.status(404).json({ error: 'This attachment is unavailable or has expired' });
+
+  const root = path.resolve(process.env.HOMEWORK_STORAGE_DIR || path.join(process.cwd(), 'storage', 'homework'));
+  const filePath = path.resolve(root, rows[0].storage_path);
+  if (!filePath.startsWith(root + path.sep)) return res.status(400).json({ error: 'Invalid attachment path' });
+  try { await fs.promises.access(filePath, fs.constants.R_OK); }
+  catch (_) { return res.status(404).json({ error: 'The attachment file is no longer available' }); }
+  res.type(rows[0].mime_type);
+  res.download(filePath, rows[0].original_filename);
 }));
 
 module.exports = router;
