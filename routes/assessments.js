@@ -418,7 +418,7 @@ router.get('/report/:student_id/:term', async (req, res) => {
        JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
        JOIN schools sc ON sc.school_id = r.school_id
        WHERE r.parent_account_id = ? AND r.student_id = ?
-         AND r.status = 'active' AND r.can_view_results = 1
+         AND r.status = 'active'
        LIMIT 1`,
       [parentAccountId, student_id]
     );
