@@ -1,5 +1,5 @@
 -- CBCSchool homework and assignment foundation.
--- Additive migration. Does not alter existing parent/student permission columns.
+-- Additive migration for homework assignments and recipient tracking.
 CREATE TABLE IF NOT EXISTS homework_assignments (
   assignment_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   school_id CHAR(9) NOT NULL,
