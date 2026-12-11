@@ -1,0 +1,102 @@
+const express = require('express');
+const router = express.Router();
+
+const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+async function requireSubscribedParent(req, res, next) {
+  try {
+    const auth = String(req.headers.authorization || '').trim();
+    if (!auth.startsWith('Bearer ')) return res.status(401).json({ error: 'Authentication required' });
+    const sessionId = auth.slice(7).trim();
+    const [sessions] = await req.db.execute(
+      'SELECT phone, parent_account_id, verified, expires_at FROM otp_sessions WHERE session_id = ? LIMIT 1',
+      [sessionId]
+    );
+    const session = sessions[0];
+    if (!session || !session.verified || !session.parent_account_id ||
+        !session.expires_at || new Date(session.expires_at) <= new Date()) {
+      return res.status(401).json({ error: 'A verified parent session is required' });
+    }
+
+    const studentId = String(req.query.student_id || '').trim();
+    if (!studentId) return res.status(400).json({ error: 'student_id is required' });
+
+    const [links] = await req.db.execute(
+      `SELECT s.student_id, s.school_id, s.full_name, s.class_id
+       FROM parent_student_relationships r
+       JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
+       WHERE r.parent_account_id = ? AND r.student_id = ?
+         AND r.status = 'active' AND s.enrollment_status = 'Active'
+       LIMIT 1`,
+      [session.parent_account_id, studentId]
+    );
+    if (!links.length) return res.status(404).json({ error: 'Student is not linked to this parent account' });
+
+    const child = links[0];
+    const [schools] = await req.db.execute(
+      'SELECT premium_payment_model FROM schools WHERE school_id = ? LIMIT 1',
+      [child.school_id]
+    );
+    if (!schools.length) return res.status(404).json({ error: 'School not found' });
+
+    if (schools[0].premium_payment_model !== 'school') {
+      const [subscriptions] = await req.db.execute(
+        `SELECT ps.subscription_id
+         FROM premium_subscriptions ps
+         JOIN parent_profiles pp ON pp.parent_phone = ps.parent_phone
+         WHERE pp.parent_account_id = ? AND ps.school_id = ?
+           AND ps.payment_status = 'paid'
+           AND (ps.expires_at IS NULL OR ps.expires_at > NOW())
+         LIMIT 1`,
+        [session.parent_account_id, child.school_id]
+      );
+      if (!subscriptions.length) {
+        return res.status(403).json({ error: 'An active subscription is required to access the Parent Portal' });
+      }
+    }
+
+    req.parentAccountId = session.parent_account_id;
+    req.homeworkChild = child;
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
+
+// GET /api/parents/homework?student_id=...
+// Subscription is the single Parent Portal entitlement; no per-feature rights apply.
+router.get('/', requireSubscribedParent, wrap(async (req, res) => {
+  const [rows] = await req.db.execute(
+    `SELECT a.assignment_id, a.title, a.instructions, a.issued_at, a.due_at,
+            a.published_at, a.status, c.class_name, la.area_name,
+            t.full_name AS teacher_name, r.viewed_at
+     FROM homework_recipients r
+     JOIN homework_assignments a ON a.assignment_id = r.assignment_id
+     JOIN students s ON s.student_id = r.student_id AND s.school_id = a.school_id
+     JOIN classes c ON c.class_id = a.class_id
+     LEFT JOIN learning_areas la ON la.area_id = a.area_id
+     JOIN teachers t ON t.teacher_id = a.teacher_id
+     WHERE r.student_id = ? AND a.school_id = ?
+       AND a.status = 'published'
+     ORDER BY a.due_at IS NULL, a.due_at ASC, a.published_at DESC`,
+    [req.homeworkChild.student_id, req.homeworkChild.school_id]
+  );
+
+  await req.db.execute(
+    `UPDATE homework_recipients
+     SET viewed_at = COALESCE(viewed_at, NOW())
+     WHERE student_id = ?
+       AND assignment_id IN (
+         SELECT assignment_id FROM homework_assignments
+         WHERE school_id = ? AND status = 'published'
+       )`,
+    [req.homeworkChild.student_id, req.homeworkChild.school_id]
+  );
+
+  res.json({
+    student: { student_id: req.homeworkChild.student_id, full_name: req.homeworkChild.full_name },
+    assignments: rows
+  });
+}));
+
+module.exports = router;
