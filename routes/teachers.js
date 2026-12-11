@@ -71,6 +71,9 @@ router.post('/verify-otp', wrap(async (req, res) => {
   const sessionId = String(req.body.session_id || '').trim();
   const code = String(req.body.code || '').trim();
   if (!sessionId || !code) return res.status(400).json({ error: 'Missing session_id or code' });
+  if (!/^\\d{4}$/.test(code)) {
+    return res.status(400).json({ error: 'Enter the four-digit verification code' });
+  }
 
   const [sessions] = await req.db.execute(
     `SELECT phone, email
