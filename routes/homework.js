@@ -323,4 +323,26 @@ router.post('/homework/:id/attachments', (req, res, next) => {
   }
 }));
 
+router.post('/homework/:id/links', wrap(async (req, res) => {
+  const assignmentId = Number(req.params.id);
+  if (!Number.isInteger(assignmentId) || assignmentId < 1) return res.status(400).json({ error: 'Invalid assignment ID' });
+  const assignment = await getAssignment(req.db, assignmentId, req.staff.school_id);
+  if (!assignment) return res.status(404).json({ error: 'Homework not found' });
+  if (!canManage(req, assignment)) return res.status(403).json({ error: 'You cannot add resources to another teacher’s assignment' });
+  if (assignment.status !== 'draft') return res.status(409).json({ error: 'Resources can only be added while homework is a draft' });
+  const rawUrl = String(req.body.url || '').trim();
+  if (!rawUrl || rawUrl.length > 2048) return res.status(400).json({ error: 'Enter a valid learning resource URL' });
+  let parsed;
+  try { parsed = new URL(rawUrl); } catch (_) { return res.status(400).json({ error: 'Enter a valid learning resource URL' }); }
+  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname) {
+    return res.status(400).json({ error: 'Only HTTP and HTTPS learning resource links are allowed' });
+  }
+  const label = String(req.body.label || parsed.hostname).trim().slice(0, 180) || parsed.hostname;
+  const [insert] = await req.db.execute(
+    'INSERT INTO homework_links (assignment_id, school_id, label, url, created_by) VALUES (?, ?, ?, ?, ?)',
+    [assignmentId, req.staff.school_id, label, parsed.toString(), req.staff.teacher_id]
+  );
+  res.status(201).json({ link_id: insert.insertId, label, url: parsed.toString() });
+}));
+
 module.exports = router;
