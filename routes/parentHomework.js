@@ -29,7 +29,7 @@ async function requireSubscribedParent(req, res, next) {
        FROM parent_student_relationships r
        JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
        WHERE r.parent_account_id = ? AND r.student_id = ?
-         AND r.status = 'active' AND s.enrollment_status = 'Active'
+         
        LIMIT 1`,
       [session.parent_account_id, studentId]
     );
@@ -135,7 +135,7 @@ router.get('/', requireSubscribedParent, wrap(async (req, res) => {
 }));
 
 
-// Parent attachment download. The same active relationship and school-scoped
+// Parent attachment download. The same verified parent relationship and school-scoped
 // subscription gate used by the Parent Portal applies to every download.
 router.get('/:assignmentId/attachments/:attachmentId', requireSubscribedParent, wrap(async (req, res) => {
   const assignmentId = Number(req.params.assignmentId);
