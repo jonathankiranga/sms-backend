@@ -223,8 +223,6 @@ CREATE TABLE parent_student_relationships (
   school_id CHAR(9) NOT NULL,
   relationship_type VARCHAR(30) NULL,
   is_primary TINYINT(1) NOT NULL DEFAULT 0,
-  can_view_results TINYINT(1) NOT NULL DEFAULT 1,
-  can_view_fees TINYINT(1) NOT NULL DEFAULT 1,
   status ENUM('active','inactive') NOT NULL DEFAULT 'active',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (relationship_id),
