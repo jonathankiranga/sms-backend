@@ -83,7 +83,8 @@ router.post('/homework', wrap(async (req, res) => {
   if (dueAt && Number.isNaN(Date.parse(dueAt))) {
     return res.status(400).json({ error: 'Enter a valid due date and time' });
   }
-  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(termExpiresAt) || Number.isNaN(Date.parse(termExpiresAt + 'T00:00:00Z'))) {
+  const expiryDate = new Date(termExpiresAt + 'T00:00:00Z');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(termExpiresAt) || Number.isNaN(expiryDate.getTime()) || expiryDate.toISOString().slice(0, 10) !== termExpiresAt) {
     return res.status(400).json({ error: 'Select the term expiry date' });
   }
 
