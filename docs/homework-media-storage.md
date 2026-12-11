@@ -14,7 +14,7 @@ The backend defaults to `storage/homework` under its working directory when the 
 
 ## Supported uploads
 
-Teachers can upload PDF, DOC, DOCX, JPG, JPEG, PNG, GIF, WEBP, MP3, WAV, M4A, OGG, MP4, WEBM and MOV files. The current maximum is 25 MB per file. Uploads are stored using generated filenames and are not served as public static files.
+Teachers can upload PDF, DOC, DOCX, JPG, JPEG, PNG, GIF, WEBP, MP3, WAV, M4A, OGG, MP4, WEBM and MOV files. The current maximum is 25 MB per file. Uploads are stored using generated filenames and are not served as public static files. Teachers can also attach one or more HTTP/HTTPS educational resource links; links remain as metadata and do not consume backend file storage.
 
 Parents download attachments through the authenticated Parent Portal API. The backend verifies the parent/student relationship, the child's school subscription entitlement, assignment recipient membership, publication status and term expiry before returning a file.
 
