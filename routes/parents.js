@@ -1215,4 +1215,7 @@ router.get('/:student_id/attendance', requireParentSession, wrap(async (req, res
   });
 }));
 
+// Homework is a Parent Portal feature governed by the single subscription entitlement.
+router.use('/homework', require('./parentHomework'));
+
 module.exports = router;
