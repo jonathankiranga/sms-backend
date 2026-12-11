@@ -43,6 +43,16 @@
 - It displays title, learning area, teacher, instructions and due date.
 - No `can_view_homework` permission or independent feature-rights model was introduced.
 
+## Parent feature permissions removed
+
+- Removed `can_view_results` and `can_view_fees` from the parent/student relationship contract.
+- Parent Portal academic progress and report actions are no longer conditionally hidden by per-feature relationship flags.
+- Parent account consolidation no longer copies or merges these flags.
+- Academic-record lookup no longer filters children by `can_view_results`.
+- The baseline schema no longer creates these columns.
+- Upgrade migration: `scripts/20261211_remove_parent_feature_permissions.sql`.
+- The active parent/student relationship still scopes the parent's children; the school subscription remains the single Parent Portal entitlement.
+
 ## Governing access rule
 
 A subscribed parent has access to all Parent Portal features. There are no per-feature permissions or restrictions. The subscription entitlement is evaluated for the school to which the child belongs. A subscription for one school must not unlock another school's homework.
