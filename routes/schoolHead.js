@@ -111,7 +111,7 @@ router.post('/:schoolId/parents', async (req, res) => {
   if (!fullName || !phone || !studentId) {
     return res.status(400).json({ error: 'full_name, a valid phone number and student_id are required.' });
   }
-  if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return res.status(400).json({ error: 'Enter a valid email address.' });
   }
   if (!['Parent/Guardian', 'Mother', 'Father', 'Guardian', 'Grandparent', 'Other'].includes(relationshipType)) {
