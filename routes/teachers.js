@@ -306,4 +306,7 @@ router.post('/auth/google/dev', wrap(async (req, res) => {
   });
 }));
 
+// Homework API is isolated in its own school-scoped router.
+router.use('/', require('./homework'));
+
 module.exports = router;
