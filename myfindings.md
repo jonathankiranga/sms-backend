@@ -323,7 +323,7 @@ For non-parent report access, it resolves an active staff identity and applies t
 This completes the source trace for the Parent Portal's academic report PDF access path. It is distinct from `GET /api/parents/academic-records/:phone`, which returns the portal's learning-area summary/archive data and uses the relationship's `can_view_results` permission but does not apply the report-PDF premium gate in that route.
 
 
-## 12. School administration access and route mounting
+## 17. School administration access and route mounting
 
 The backend mounts the school administration router at `/api/school-head` and the parent router at `/api/parents` in `server.js`. The router paths described below are relative to those prefixes.
 
@@ -334,7 +334,7 @@ The school administration router uses staff-session authorization:
 
 The server attaches the MySQL connection pool to each request as `req.db`. It also applies an OTP request rate limiter to `/api/parents/request-otp`. Parent account routes use their own `requireParentSession` middleware; this is separate from staff-session authorization.
 
-## 13. How school administration creates and maintains parent links
+## 18. How school administration creates and maintains parent links
 
 ### Parent and student lists
 
@@ -376,7 +376,7 @@ When a parent phone is supplied, the backend:
 
 This is an inline parent-linking path during student creation. The separate Parents & Contacts operations are used to link an already-existing parent account to an already-existing learner.
 
-## 14. Parent email lifecycle in school administration
+## 19. Parent email lifecycle in school administration
 
 The source provides two school-manager paths for maintaining a parent's email.
 
@@ -390,7 +390,7 @@ The school manager can send the portal access link through:
 
 That operation requires the parent to be actively linked to an active student in the school and to have a registered primary email. It sends the portal URL to that email through the messaging service. It does not itself verify the email or sign the parent in; OTP remains the authentication mechanism.
 
-## 15. Parent Portal learning and attendance views
+## 20. Parent Portal learning and attendance views
 
 The Parent Portal frontend API client calls the backend for the consolidated account dashboard, legacy phone dashboard/school list, subscription status, payment status, academic records and attendance. The active consolidated dashboard and newer account-based routes use the verified parent session.
 
@@ -415,9 +415,9 @@ From the routes and frontend inspected in this pass, the parent-facing functions
 - Learner attendance history.
 - Dashboard-level fee/payment summary information.
 
-The full fee-record detail journey and any additional parent-facing modules have not yet been traced end-to-end; those remain for a later learning pass rather than being assumed from the dashboard summary.
+The fee statement and assessment report-card PDF paths are documented in the earlier sections of this file. Additional parent-facing modules, if any, remain to be traced rather than assumed from the dashboard summary.
 
-## 16. Source revisions reviewed in this pass
+## 21. Source revisions reviewed in this pass
 
 - Backend repository: `jonathankiranga/sms-backend`, branch `main`.
 - `routes/parents.js`: blob `9d494c712f2e863870b2806ab3f4ae32ff366e7a`.
@@ -429,4 +429,4 @@ The full fee-record detail journey and any additional parent-facing modules have
 
 These are source revisions observed during this review. They do not establish the exact code revision deployed in production.
 
-**Review status:** Parent identity, parent-to-student relationship management, email lifecycle, parent academic records and attendance routes have now been traced at source level. The next learning areas are the school-side frontend screens for Parents & Contacts, the full fee-record flow, and the student lifecycle/import paths that create or alter parent relationships. No business-logic code has been changed.
+**Review status:** Parent identity, parent-to-student relationship management, email lifecycle, parent academic records and attendance routes have now been traced at source level. The next learning areas are the school-side frontend screens for Parents & Contacts, and the student lifecycle/import paths that create or alter parent relationships. No business-logic code has been changed.
