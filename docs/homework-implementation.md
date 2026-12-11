@@ -41,7 +41,7 @@
 - Added a child-specific Homework panel to each subscribed child's card.
 - The panel retrieves only that child's published homework through the authenticated parent API.
 - It displays title, learning area, teacher, instructions and due date.
-- No `can_view_homework` permission or independent feature-rights model was introduced.
+- Homework availability follows the same school-subscription entitlement as every other Parent Portal feature.
 
 ## Parent Portal access model
 
