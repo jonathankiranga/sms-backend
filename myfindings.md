@@ -205,3 +205,103 @@ Not yet established:
 - End-to-end test results against the production Parent Portal and Safaricom.
 
 **No code changes to the payment system have been made as part of this understanding exercise.**
+
+
+---
+
+## 12. Parent OTP request, verification and account consolidation — detailed sequence
+
+Reviewed directly in `routes/parents.js` and the Parent Portal's `src/utils/api.js`.
+
+### OTP request
+
+- The frontend accepts one identifier. `requestParentOtp()` classifies it as email when it contains `@`; otherwise it sends it as a phone number.
+- The backend normalizes Kenyan phone formats to the canonical `2547...` / `2541...` representation and lowercases/trims email.
+- It resolves contacts through `parent_account_contacts`, with a compatibility lookup through `parent_profiles` joined to `parent_accounts`.
+- If both phone and email are submitted and resolve to different parent accounts, the backend returns HTTP 409 rather than silently combining them.
+- A legacy caller may include `school_id`; if supplied, the backend filters candidate accounts to those with an active relationship to an actively enrolled student at that school. The current frontend request sends only the identifier, so school selection happens after OTP.
+- It creates an `otp_sessions` row with a generated session ID and four-digit code, initially unverified, with a five-minute expiry. The row records the resolved parent account and optional school context.
+- Email OTP delivery uses `messaging.sendEmailOtp`; phone delivery uses `messaging.sendOtp`. If delivery fails, the just-created OTP session is deleted and the API returns 503.
+- In `server.js`, parent OTP requests are subject to a rate limiter of 10 requests per 15-minute window.
+
+### OTP verification and consolidation
+
+- Verification requires `session_id` and `code`, and accepts only a matching, unverified, unexpired OTP session.
+- A matching code whose session has expired returns HTTP 410; an invalid code returns HTTP 401.
+- Verification then starts a database transaction. The verified contact (email or phone) is used to find matching parent accounts.
+- When multiple legacy accounts match the verified contact, the code chooses the lowest account ID as the surviving account and consolidates the other account records into it. The inspected transaction migrates parent-student relationships and contacts, transfers prepaid balances to the canonical parent profile, updates parent-profile and OTP-session account references, then deletes the duplicate relationship/contact/account rows.
+- Contact verification metadata is updated only after the OTP has been proven.
+- The selected OTP session is marked verified and its expiry is extended to four hours.
+- After commit, the backend returns the consolidated account ID, canonical phone, parent name, active linked-child count and the list of schools containing active linked children.
+
+This is an important part of the design: a contact match is used to locate candidate accounts before sending a code, but consolidation is performed in the OTP verification transaction after the contact has been proven.
+
+## 13. Parent Portal session lifecycle and school selection
+
+The frontend keeps the verified session ID in `sessionStorage` under `parent_session_id`. The API request interceptor attaches it as a Bearer token to API calls. The frontend also stores the canonical phone and account ID for restoring the portal view.
+
+On a page refresh:
+- The component checks for both `parent_phone` and `parent_session_id`.
+- If either is absent, it clears the saved phone/account context and returns to sign-in.
+- If both exist, it requests the consolidated account dashboard and restores the child/school data.
+- If the dashboard request fails, it clears the stored session context and displays a sign-in-again message.
+
+After OTP verification, the frontend requires at least one returned linked school. The parent chooses one of those schools. The selected school is stored as the portal's current school context, while the dashboard fetch remains `GET /api/parents/account-dashboard`, which returns the family-wide list. Thus, the school choice does not narrow the consolidated child list or redefine the authenticated parent identity.
+
+The API client also has a server-wakeup retry path: on a first network/timeout error it checks `/health`, waits for the backend to become ready, then retries the failed API request once. This is frontend connection-recovery behaviour, not part of parent authentication itself.
+
+## 14. Parent-facing learner information and access boundaries
+
+### Consolidated dashboard
+
+`GET /api/parents/account-dashboard` is the current consolidated family dashboard path. The dashboard response supplies the active children, school groupings, relationship permissions, last attendance summary, last payment summary and per-school subscription information.
+
+### Academic records
+
+`GET /api/parents/academic-records/:phone` is protected by `requireParentSession`. For a global parent account it retrieves active children through `parent_student_relationships` and requires `can_view_results = 1`. The legacy path uses `student_parent_map`.
+
+For each child, the route builds:
+- Current-term learning-area results from both `assessment_results` and `exam_results`.
+- A learning-area performance level using the stored performance level where available, with rubric-based mapping from that row's score/out-of value as a fallback.
+- Archived year/term groupings based on the years and terms that actually have assessment or exam data.
+
+The route's level aggregation uses the configured CBC levels (EE, ME, AE, BE) and the dominant/highest achieved level logic in the implementation. It does not calculate a conventional average mark to produce the parent-facing learning-area level.
+
+### Attendance history
+
+`GET /api/parents/:student_id/attendance` requires a verified consolidated parent account. It confirms that the requested learner has an active relationship to that account and is actively enrolled. It then returns attendance rows newest-first with pagination (default 30, maximum 100 per page). The frontend loads the first page when attendance history is expanded and requests subsequent pages on demand.
+
+### Fee statement
+
+The Parent Portal calls `GET /api/fees/statement/:student_id/:term/:year`. In `routes/fees.js`, the statement access middleware:
+- Resolves the learner and its school.
+- Allows a parent session when the account has an active relationship to that learner/school with `can_view_fees = 1`.
+- Also allows an appropriately authorized active school staff member belonging to that learner's school.
+
+The statement is calculated from the school's fee structures and applicable class/student fee assignments, including waivers. Payments are summed from non-reversed `payment_ledger` rows for that student, school, term and academic year. The response includes fee items, total due, total paid, balance, unpaid percentage and school contact details.
+
+### Report-card PDF
+
+The frontend separately calls the assessment report endpoint through `getAcademicReport()` and uses `src/utils/pdfExport.js` to generate the downloadable PDF. The frontend checks the child's `premium_active` flag before initiating the report download. The exact report endpoint's authorization and data rules are maintained by the assessment route and its middleware; this needs to be followed separately from the parent academic-records endpoint.
+
+## 15. Backend route composition relevant to the parent journey
+
+In `server.js`, the backend mounts:
+- `/api/parents` → `routes/parents.js`
+- `/api/assessments` → `routes/assessments.js`
+- `/api/fees` → `routes/fees.js`
+- `/v1/payments` → `routes/payments.js`
+
+The parent OTP request endpoint has its own rate-limit middleware. The parent router itself owns the parent OTP/session middleware used by its protected endpoints. The fee router has separate staff authorization for fee administration and a dedicated parent-or-staff authorization path for fee statements. The assessment router applies `requireAssessmentAccess` at router level, so its access rules must be understood from `lib/staffAuth.js` rather than assumed to be identical to the parent router's middleware.
+
+This distinction matters when tracing a user journey across multiple routers: the frontend may present one family portal, but the backend deliberately has separate route modules and authorization logic for parent data, academic reports and fee statements.
+
+## 16. Additional source review boundaries
+
+The review so far establishes the parent-facing source paths and the main backend route mounts. It does not yet establish:
+- The complete Headteacher UI workflow for creating/updating parent contact details and parent-student relationships.
+- The exact production data state for duplicate parent accounts, contact verification, relationship permissions or legacy mappings.
+- Whether all live frontend assets and deployed backend files exactly match the reviewed GitHub branches.
+- The complete authorization and data-selection rules for the assessment PDF endpoint and all other school/staff workflows.
+
+**Review progress:** Parent OTP and account consolidation, session lifecycle, consolidated dashboard, subscription initiation, callback allocation, parent academic records, attendance history and fee statement paths have now been traced from the relevant source files. No application logic was changed.
