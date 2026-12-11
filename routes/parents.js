@@ -446,6 +446,7 @@ router.get('/account-dashboard', requireParentSession, wrap(async (req, res) => 
 
   for (const child of children) {
     child.premium_active = Boolean(schoolMap.get(child.school_id)?.premium_active);
+    child.demo_access = Boolean(schoolMap.get(child.school_id)?.demo_access);
   }
 
   const schoolList = Array.from(schoolMap.values());
