@@ -70,7 +70,7 @@ async function requireFeeStatementAccess(req, res, next) {
 
     if (session.parent_account_id) {
       const [links] = await req.db.execute(
-        "SELECT student_id FROM parent_student_relationships WHERE student_id = ? AND parent_account_id = ? AND school_id = ? AND status = 'active' LIMIT 1",
+        "SELECT student_id FROM parent_student_relationships WHERE student_id = ? AND parent_account_id = ? AND school_id = ? LIMIT 1",
         [student.student_id, session.parent_account_id, student.school_id]
       );
       if (links.length > 0) {
