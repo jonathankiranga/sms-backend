@@ -525,10 +525,7 @@ router.put('/:schoolId/parents/:parentAccountId/contact', async (req, res) => {
     res.json({
       updated: true,
       email: saved.length ? saved[0].email : null,
-      verified: Boolean(saved.length && saved[0].verified_at),
-      message: email
-        ? 'Parent email saved. The parent must verify it using OTP before signing in.'
-        : 'Parent email removed.'
+      message: email ? 'Parent email saved.' : 'Parent email removed.'
     });
   } catch (err) {
     await conn.rollback();
@@ -1357,13 +1354,14 @@ router.post('/:schoolId/students/import', async (req, res) => {
     nemis_number: header.indexOf('nemis_number'),
     parent_name: header.indexOf('parent_name'),
     parent_national_id: header.indexOf('parent_national_id') >= 0 ? header.indexOf('parent_national_id') : header.indexOf('national_id'),
-    parent_phone: header.indexOf('parent_phone')
-  } : { full_name: 0, nemis_number: 1, parent_name: 2, parent_national_id: 3, parent_phone: 4 };
+    parent_phone: header.indexOf('parent_phone'),
+    parent_email: header.indexOf('parent_email') >= 0 ? header.indexOf('parent_email') : header.indexOf('email')
+  } : { full_name: 0, nemis_number: 1, parent_name: 2, parent_national_id: 3, parent_phone: 4, parent_email: 5 };
 
   if (indexes.full_name < 0 || (hasHeader && indexes.parent_national_id < 0)) {
     return res.status(400).json({
-      error: 'CSV header must include full_name and parent_national_id. Use parent_name and parent_phone as additional columns; parent_phone is optional.',
-      expected_columns: ['full_name', 'nemis_number', 'parent_name', 'parent_national_id', 'parent_phone']
+      error: 'CSV header must include full_name and parent_national_id. Parent name is required when parent details are supplied; phone and email are optional.',
+      expected_columns: ['full_name', 'nemis_number', 'parent_name', 'parent_national_id', 'parent_phone', 'parent_email']
     });
   }
 
@@ -1377,19 +1375,20 @@ router.post('/:schoolId/students/import', async (req, res) => {
     const parent_name = get('parent_name');
     const nationalIdRaw = get('parent_national_id');
     const parentPhoneRaw = get('parent_phone');
+    const parentEmail = get('parent_email').toLowerCase();
     const parent_phone = parentPhoneRaw ? normalizeParentPhone(parentPhoneRaw) : '';
     const nationalId = nationalIdRaw.replace(/[\s-]/g, '');
 
     if (!full_name) {
       errors++; row_errors.push({ row: rowIndex + 1, error: 'Student full_name is required' }); continue;
     }
-    const hasParentData = !!(parent_name || nationalIdRaw || parentPhoneRaw);
+    const hasParentData = !!(parent_name || nationalIdRaw || parentPhoneRaw || parentEmail);
     if (hasParentData && !nationalIdSecret) {
       errors++; row_errors.push({ row: rowIndex + 1, error: 'Parent identity matching is not configured on the server' }); continue;
     }
-    if (hasParentData && (!parent_name || !/^\d{5,20}$/.test(nationalId) || (parentPhoneRaw && !parent_phone))) {
+    if (hasParentData && (!parent_name || !/^\d{5,20}$/.test(nationalId) || (parentPhoneRaw && !parent_phone) || (parentEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(parentEmail)))) {
       errors++;
-      row_errors.push({ row: rowIndex + 1, error: 'Parent details require parent_name, a valid parent_national_id (5–20 digits), and a valid phone when supplied' });
+      row_errors.push({ row: rowIndex + 1, error: 'Parent details require parent_name, a valid parent_national_id (5–20 digits), and valid phone/email addresses when supplied' });
       continue;
     }
 
@@ -1454,6 +1453,40 @@ router.post('/:schoolId/students/import', async (req, res) => {
             throw new Error('This phone number is already linked to a different parent profile.');
           }
           await connection.execute('INSERT IGNORE INTO student_parent_map (student_id, parent_phone) VALUES (?, ?)', [student_id, parent_phone]);
+        }
+
+        if (parentEmail) {
+          const [emailOwner] = await connection.execute(
+            `SELECT parent_account_id FROM parent_account_contacts
+             WHERE contact_type = 'email' AND LOWER(TRIM(contact_value)) = ?
+               AND parent_account_id <> ? LIMIT 1 FOR UPDATE`,
+            [parentEmail, parentAccountId]
+          );
+          if (emailOwner.length) throw new Error('This email is already registered to another parent account.');
+
+          await connection.execute(
+            'UPDATE parent_profiles SET email = ? WHERE parent_account_id = ?',
+            [parentEmail, parentAccountId]
+          );
+          const [existingEmail] = await connection.execute(
+            "SELECT contact_id FROM parent_account_contacts WHERE parent_account_id = ? AND contact_type = 'email' ORDER BY is_primary DESC, contact_id LIMIT 1 FOR UPDATE",
+            [parentAccountId]
+          );
+          if (existingEmail.length) {
+            await connection.execute(
+              'UPDATE parent_account_contacts SET contact_value = ?, is_primary = 1, verified_at = NULL WHERE contact_id = ?',
+              [parentEmail, existingEmail[0].contact_id]
+            );
+            await connection.execute(
+              "DELETE FROM parent_account_contacts WHERE parent_account_id = ? AND contact_type = 'email' AND contact_id <> ?",
+              [parentAccountId, existingEmail[0].contact_id]
+            );
+          } else {
+            await connection.execute(
+              "INSERT INTO parent_account_contacts (parent_account_id, contact_type, contact_value, is_primary, verified_at) VALUES (?, 'email', ?, 1, NULL)",
+              [parentAccountId, parentEmail]
+            );
+          }
         }
 
         await connection.execute(
