@@ -170,8 +170,11 @@ router.post('/request-otp', wrap(async (req, res) => {
 
 // POST /api/merchants/verify-otp
 router.post('/verify-otp', wrap(async (req, res) => {
-  const { session_id, code } = req.body;
-  if (!session_id || !code) return res.status(400).json({ error: 'Missing session_id or code' });
+  const session_id = String(req.body.session_id || '').trim();
+  const code = String(req.body.code || '').trim();
+  if (!session_id || !/^\d{4}$/.test(code)) {
+    return res.status(400).json({ error: 'Enter the four-digit verification code.' });
+  }
   const [rows] = await req.db.execute('SELECT phone FROM otp_sessions WHERE session_id = ? AND code = ? AND expires_at > NOW() AND verified = FALSE', [session_id, code]);
   if (rows.length === 0) return res.status(401).json({ error: 'Invalid or expired code' });
   await req.db.execute('UPDATE otp_sessions SET verified = TRUE WHERE session_id = ?', [session_id]);
