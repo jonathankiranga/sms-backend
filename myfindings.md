@@ -550,3 +550,77 @@ The GitHub Actions workflow `Backend tests` was observed failing for the latest 
 **Not yet established:** successful end-to-end execution against the actual deployed database and live Daraja account; whether production environment variables and transaction type match the intended Safaricom shortcode product; whether the deployed schema has all required migrations/indexes; and whether the full automated test suite passes.
 
 **Current audit conclusion:** the subscription feature cannot be certified as 100% sound from the reviewed source. The STK-query/activation state gap and the callback-time repricing/recount issue are material items requiring resolution. The unauthenticated premium-status response and Daraja configuration mismatch also require review. No application code has been changed during this audit.
+
+
+## 28. Focused review: callback receipt, duplicate payment and subscription access
+
+The user clarified the audit objective: STK Push initiation and the parent's cancellation response have already been tested by the user. The remaining focus is the M-Pesa callback, preventing a parent from paying twice for the same subscription, and preventing access to subscription-protected features without an active subscription.
+
+### 28.1 What the callback handler does protect
+
+For a successful STK callback, `handleStkCallback`:
+- Parses the Daraja `CheckoutRequestID`, result code, amount, receipt and phone metadata.
+- Requires a valid positive amount and a receipt for a success result.
+- Inserts one durable event per checkout ID in `mpesa_stk_callbacks`.
+- Locks that event row with `SELECT ... FOR UPDATE`.
+- Checks that the receipt is not associated with a different checkout ID.
+- Finds pending ledger rows by the same checkout ID and locks them.
+- Checks callback amount against the pending ledger amount.
+- Applies the subscription and updates the payment ledger in the same transaction.
+- Marks the callback event completed and commits.
+- A later callback for an already completed checkout ID is acknowledged without applying the subscription again.
+- If the pending ledger row is not yet visible or allocation fails, the callback is retained as unmatched and the handler returns a retryable non-2xx response.
+
+The migration `20261128_mpesa_callback_idempotency.sql` gives `mpesa_stk_callbacks.checkout_request_id` a primary key and makes `mpesa_receipt_number` unique. This is the correct basic pattern for idempotency at the callback/checkout level.
+
+**Conclusion for duplicate callback delivery:** the source implements a credible once-per-checkout callback guard. It protects repeated delivery of the same Daraja checkout callback, including serialized concurrent deliveries, assuming the migration is present in the deployed database and the transaction uses InnoDB.
+
+### 28.2 What it does not protect: two separate STK checkout requests
+
+The parent upgrade route `POST /api/parents/upgrade` validates the parent session, selected school and active linked children, and calculates the amount server-side. However, before inserting a new pending ledger row and issuing STK Push, it does not check:
+- whether the parent already has an active paid subscription for that school;
+- whether there is already an outstanding `STK_PENDING` payment for the same parent and school; or
+- whether another request is concurrently initiating a subscription payment for the same parent and school.
+
+Each accepted request creates a new transaction reference and a new pending ledger record. A separate STK request receives a separate `CheckoutRequestID`, so the callback idempotency key does not consider it a duplicate of the first payment.
+
+If both distinct STK requests are paid, both callbacks can be processed. `applyParentPayment` serializes expiry extension by locking the parent profile, but it deliberately extends from the existing expiry. Therefore, the second successful payment can purchase another term (or multiple terms), rather than being rejected as a duplicate payment for the already-covered subscription period.
+
+The Parent Portal UI hides the payment button for a school whose dashboard says `premium_active`, and it keeps the button in a processing state while the current checkout is being polled. That is a user-interface safeguard only. It is not a backend invariant: concurrent tabs, repeated API requests, a retry after a polling timeout, or another client can still call the upgrade endpoint. The backend must enforce the intended duplicate-payment policy itself.
+
+**Conclusion for double payment prevention:** duplicate callback delivery is guarded, but duplicate payment initiation for the same parent/school is not prevented by the current backend. Distinct paid checkouts can both be allocated and extend the subscription. This is a confirmed gap relative to a strict "one charge for one already-covered subscription period" requirement. If advance renewals are intentionally allowed, the business rule must explicitly distinguish a valid advance term purchase from an accidental second pending charge.
+
+### 28.3 Subscription access enforcement is incomplete at API level
+
+The consolidated dashboard calculates `premium_active` separately for each school. The Parent Portal frontend:
+- hides the payment prompt for a school marked active;
+- labels the academic PDF button as locked when `child.premium_active` is false; and
+- prevents the PDF download handler from running when the child is not premium-active.
+
+However, the backend route `GET /api/parents/academic-records/:phone` checks the verified parent session, active parent-student relationship, active enrolment and `can_view_results` permission, but it does not check that the child's school has an active parent-paid subscription or school-paid entitlement. It returns current and archived academic performance data without a premium entitlement check.
+
+The attendance-history endpoint similarly checks the parent session and active relationship, but does not check subscription status. The dashboard itself explicitly documents that children remain visible and that premium gates selected features rather than visibility; it returns child cards, last-attendance summaries and last-payment summaries regardless of subscription state. The frontend also renders CBC learning-progress summaries and attendance controls outside the premium-only PDF button.
+
+Therefore:
+- the interface does lock the academic PDF download button for an unpaid school;
+- the corresponding academic-records API is not independently locked;
+- attendance history is not premium-gated at the backend;
+- the parent can still use several dashboard features without paying.
+
+**Conclusion for access control:** if the intended rule is that a parent must not access any Parent Portal functionality without an active subscription, the current implementation does not enforce that rule. If the intended product model is free basic dashboard/attendance with premium-only reports or selected functions, that needs to be treated as an explicit feature boundary; even then, academic-record API access currently bypasses the PDF-only UI lock.
+
+### 28.4 Existing callback test file is not a valid passing test of the current handler
+
+The current `tests/mpesa-callback.test.js` mock does not match the SQL issued by the callback handler:
+- Test mock expects `SELECT txn_id, parent_phone, amount, school_id FROM payment_ledger`.
+- Handler currently selects `txn_id, parent_phone, parent_account_id, amount, school_id, term, academic_year FROM payment_ledger`.
+- The mock therefore does not return the pending ledger rows for the successful callback test, so the handler follows the unmatched/no-pending path instead of applying the payment.
+- The delayed callback test calls `fakeDb(null, [], [...])`, but `fakeDb` accepts and destructures one object argument. That invocation throws before the callback handler is exercised.
+
+The tests express useful intended cases (successful callback, cancellation, duplicate completed callback, delayed callback retry, malformed success metadata), but the current mocks need repair before they provide reliable evidence. The GitHub Actions backend-test workflow for the latest audit documentation commit also reports failure; its job logs were unavailable through the GitHub integration, so the overall failure cause is not established here.
+
+### 28.5 Scope and verification boundary
+
+This is a source-level audit of the checked-in backend and Parent Portal frontend revisions listed in sections 23–27. The callback handler was traced through its transaction and database operations, but no real Daraja callback was injected into the live production endpoint and no production database was queried. A successful live STK prompt/cancellation test by the user is acknowledged but does not itself verify callback allocation or entitlement enforcement.
+
+**Focused conclusion:** same-checkout callback retries are designed to be idempotent; separate duplicate STK payment requests are not blocked server-side; and subscription enforcement is not applied consistently to parent-facing APIs. No application code was changed in this review.
