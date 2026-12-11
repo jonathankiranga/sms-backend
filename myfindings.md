@@ -430,3 +430,10 @@ The fee statement and assessment report-card PDF paths are documented in the ear
 These are source revisions observed during this review. They do not establish the exact code revision deployed in production.
 
 **Review status:** Parent identity, parent-to-student relationship management, email lifecycle, parent academic records and attendance routes have now been traced at source level. The next learning areas are the school-side frontend screens for Parents & Contacts, and the student lifecycle/import paths that create or alter parent relationships. No business-logic code has been changed.
+
+
+## 22. Location of the school-management frontend
+
+The backend repository's `headteacher/headteacher.html` is not the current Headteacher application. It is a small placeholder page stating that the Headteacher UI has moved to a dedicated frontend application and that the frontend authenticates through the OTP/session flow before calling the `/api/school-head` endpoints.
+
+Therefore, the backend repository alone is insufficient to document the actual Parents & Contacts screens, student edit form, and school-management navigation. The API contracts and data operations are now documented above, but the corresponding frontend repository still needs to be identified and reviewed before describing the complete user interface. I will not infer the screen layout from API route names.
