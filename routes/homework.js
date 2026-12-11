@@ -254,6 +254,27 @@ const HOMEWORK_TYPES = {
   '.m4a': ['audio/mp4', 'audio/x-m4a'], '.ogg': ['audio/ogg'],
   '.mp4': ['video/mp4'], '.webm': ['video/webm'], '.mov': ['video/quicktime']
 };
+function hasExpectedFileSignature(extension, buffer) {
+  const starts = bytes => buffer.length >= bytes.length && bytes.every((value, index) => buffer[index] === value);
+  switch (extension) {
+    case '.pdf': return buffer.slice(0, 5).toString('ascii') === '%PDF-';
+    case '.jpg':
+    case '.jpeg': return starts([0xff, 0xd8, 0xff]);
+    case '.png': return starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    case '.gif': return ['GIF87a', 'GIF89a'].includes(buffer.slice(0, 6).toString('ascii'));
+    case '.webp': return buffer.slice(0, 4).toString('ascii') === 'RIFF' && buffer.slice(8, 12).toString('ascii') === 'WEBP';
+    case '.doc': return starts([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    case '.docx': return starts([0x50, 0x4b, 0x03, 0x04]);
+    case '.mp3': return buffer.slice(0, 3).toString('ascii') === 'ID3' || (buffer.length > 1 && buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0);
+    case '.wav': return buffer.slice(0, 4).toString('ascii') === 'RIFF' && buffer.slice(8, 12).toString('ascii') === 'WAVE';
+    case '.m4a':
+    case '.mp4':
+    case '.mov': return buffer.length >= 8 && buffer.slice(4, 8).toString('ascii') === 'ftyp';
+    case '.ogg': return buffer.slice(0, 4).toString('ascii') === 'OggS';
+    case '.webm': return starts([0x1a, 0x45, 0xdf, 0xa3]);
+    default: return false;
+  }
+}
 function homeworkStorageRoot() {
   return path.resolve(process.env.HOMEWORK_STORAGE_DIR || path.join(process.cwd(), 'storage', 'homework'));
 }
@@ -277,8 +298,8 @@ router.post('/homework/:id/attachments', (req, res, next) => {
   const originalFilename = safeOriginalFilename(decodeURIComponent(String(req.headers['x-file-name'] || 'attachment')));
   const extension = path.extname(originalFilename).toLowerCase();
   const mimeType = String(req.headers['x-file-type'] || '').toLowerCase();
-  if (!HOMEWORK_TYPES[extension] || !HOMEWORK_TYPES[extension].includes(mimeType)) {
-    return res.status(415).json({ error: 'Unsupported file type. Use PDF, Word, image, audio or video files.' });
+  if (!HOMEWORK_TYPES[extension] || !HOMEWORK_TYPES[extension].includes(mimeType) || !hasExpectedFileSignature(extension, req.body)) {
+    return res.status(415).json({ error: 'Unsupported or invalid file content. Use valid PDF, Word, image, audio or video files.' });
   }
 
   const storedFilename = crypto.randomBytes(24).toString('hex') + extension;
