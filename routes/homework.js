@@ -1,4 +1,7 @@
 const express = require('express');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 const router = express.Router();
 const { requireStaffSession } = require('../lib/staffAuth');
 
@@ -29,7 +32,7 @@ async function getAssignment(db, assignmentId, schoolId) {
 router.get('/homework', wrap(async (req, res) => {
   const { class_id, status } = req.query;
   let sql = `SELECT a.assignment_id, a.title, a.instructions, a.class_id, a.area_id,
-                    a.issued_at, a.due_at, a.status, a.created_at, a.updated_at,
+                    a.issued_at, a.due_at, a.term_expires_at, a.status, a.created_at, a.updated_at,
                     c.class_name, la.area_name, t.full_name AS teacher_name,
                     COUNT(r.recipient_id) AS recipient_count,
                     SUM(r.viewed_at IS NOT NULL) AS viewed_count
@@ -68,6 +71,7 @@ router.post('/homework', wrap(async (req, res) => {
     : [];
   const issuedAt = req.body.issued_at || new Date().toISOString().slice(0, 10);
   const dueAt = req.body.due_at ? String(req.body.due_at).replace('T', ' ') : null;
+  const termExpiresAt = String(req.body.term_expires_at || '').trim();
 
   if (!title || !classId || !Number.isInteger(classId)) {
     return res.status(400).json({ error: 'Title and class are required' });
@@ -78,6 +82,9 @@ router.post('/homework', wrap(async (req, res) => {
   }
   if (dueAt && Number.isNaN(Date.parse(dueAt))) {
     return res.status(400).json({ error: 'Enter a valid due date and time' });
+  }
+  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(termExpiresAt) || Number.isNaN(Date.parse(termExpiresAt + 'T00:00:00Z'))) {
+    return res.status(400).json({ error: 'Select the term expiry date' });
   }
 
   const [classes] = await req.db.execute(
@@ -100,9 +107,9 @@ router.post('/homework', wrap(async (req, res) => {
     await connection.beginTransaction();
     const [insert] = await connection.execute(
       `INSERT INTO homework_assignments
-       (school_id, teacher_id, class_id, area_id, title, instructions, issued_at, due_at, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft')`,
-      [req.staff.school_id, req.staff.teacher_id, classId, areaId, title, instructions || null, issuedAt, dueAt]
+       (school_id, teacher_id, class_id, area_id, title, instructions, issued_at, due_at, term_expires_at, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft')`,
+      [req.staff.school_id, req.staff.teacher_id, classId, areaId, title, instructions || null, issuedAt, dueAt, termExpiresAt]
     );
     assignmentId = insert.insertId;
 
@@ -230,6 +237,68 @@ router.post('/homework/:id/withdraw', wrap(async (req, res) => {
     [assignment.assignment_id, req.staff.school_id]
   );
   res.json({ withdrawn: true });
+}));
+
+
+// Upload one homework attachment as an application/octet-stream request body.
+// The frontend sends the File directly; the server stores it outside the public web root.
+const HOMEWORK_MAX_FILE_BYTES = 25 * 1024 * 1024;
+const HOMEWORK_TYPES = {
+  '.pdf': ['application/pdf'],
+  '.doc': ['application/msword', 'application/octet-stream'],
+  '.docx': ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/octet-stream'],
+  '.jpg': ['image/jpeg'], '.jpeg': ['image/jpeg'], '.png': ['image/png'],
+  '.gif': ['image/gif'], '.webp': ['image/webp'],
+  '.mp3': ['audio/mpeg', 'audio/mp3'], '.wav': ['audio/wav', 'audio/x-wav'],
+  '.m4a': ['audio/mp4', 'audio/x-m4a'], '.ogg': ['audio/ogg'],
+  '.mp4': ['video/mp4'], '.webm': ['video/webm'], '.mov': ['video/quicktime']
+};
+function homeworkStorageRoot() {
+  return path.resolve(process.env.HOMEWORK_STORAGE_DIR || path.join(process.cwd(), 'storage', 'homework'));
+}
+function safeOriginalFilename(value) {
+  const name = path.basename(String(value || 'attachment').replace(/\\/g, '/')).replace(/[\\r\\n\\0]/g, '').trim();
+  return name.slice(0, 255) || 'attachment';
+}
+router.post('/homework/:id/attachments', (req, res, next) => {
+  const raw = express.raw({ type: 'application/octet-stream', limit: HOMEWORK_MAX_FILE_BYTES });
+  raw(req, res, error => error ? next(error) : next());
+}, wrap(async (req, res) => {
+  const assignmentId = Number(req.params.id);
+  if (!Number.isInteger(assignmentId) || assignmentId < 1) return res.status(400).json({ error: 'Invalid assignment ID' });
+  if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'Select a file to upload' });
+  if (req.body.length > HOMEWORK_MAX_FILE_BYTES) return res.status(413).json({ error: 'Each attachment must be 25 MB or smaller' });
+  const assignment = await getAssignment(req.db, assignmentId, req.staff.school_id);
+  if (!assignment) return res.status(404).json({ error: 'Homework not found' });
+  if (!canManage(req, assignment)) return res.status(403).json({ error: 'You cannot attach files to another teacher’s assignment' });
+  if (assignment.status !== 'draft') return res.status(409).json({ error: 'Attachments can only be added while homework is a draft' });
+
+  const originalFilename = safeOriginalFilename(decodeURIComponent(String(req.headers['x-file-name'] || 'attachment')));
+  const extension = path.extname(originalFilename).toLowerCase();
+  const mimeType = String(req.headers['x-file-type'] || '').toLowerCase();
+  if (!HOMEWORK_TYPES[extension] || !HOMEWORK_TYPES[extension].includes(mimeType)) {
+    return res.status(415).json({ error: 'Unsupported file type. Use PDF, Word, image, audio or video files.' });
+  }
+
+  const storedFilename = crypto.randomBytes(24).toString('hex') + extension;
+  const relativePath = path.join(String(req.staff.school_id), String(assignmentId), storedFilename);
+  const root = homeworkStorageRoot();
+  const absolutePath = path.resolve(root, relativePath);
+  if (!absolutePath.startsWith(root + path.sep)) return res.status(400).json({ error: 'Invalid storage path' });
+  await fs.promises.mkdir(path.dirname(absolutePath), { recursive: true });
+  await fs.promises.writeFile(absolutePath, req.body, { flag: 'wx', mode: 0o600 });
+  try {
+    const [insert] = await req.db.execute(
+      `INSERT INTO homework_attachments
+       (assignment_id, school_id, original_filename, stored_filename, storage_path, mime_type, file_size, uploaded_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [assignmentId, req.staff.school_id, originalFilename, storedFilename, relativePath.split(path.sep).join('/'), mimeType, req.body.length, req.staff.teacher_id]
+    );
+    res.status(201).json({ attachment_id: insert.insertId, original_filename: originalFilename, file_size: req.body.length });
+  } catch (error) {
+    await fs.promises.unlink(absolutePath).catch(() => {});
+    throw error;
+  }
 }));
 
 module.exports = router;
