@@ -43,21 +43,21 @@
 - It displays title, learning area, teacher, instructions and due date.
 - No `can_view_homework` permission or independent feature-rights model was introduced.
 
-## Parent feature permissions removed
+## Parent Portal access model
 
-- Removed `can_view_results` and `can_view_fees` from the parent/student relationship contract.
-- Parent Portal academic progress and report actions are no longer conditionally hidden by per-feature relationship flags.
-- Parent account consolidation no longer copies or merges these flags.
-- Academic-record lookup no longer filters children by `can_view_results`.
-- The baseline schema no longer creates these columns.
-- Upgrade migration: `scripts/20261211_remove_parent_feature_permissions.sql`.
-- The active parent/student relationship still scopes the parent's children; the school subscription remains the single Parent Portal entitlement.
+The subscription is the single Parent Portal access boundary. A parent with an active subscription for a child's school can use all Parent Portal features for that child. The active parent/student relationship determines which children the parent can access. The backend enforces both checks; the frontend does not define separate feature entitlements.
+
+The subscription is evaluated against the child's school. A subscription for one school must not unlock another school's Parent Portal.
+
+The baseline MySQL and TiDB schemas no longer create per-feature parent permission fields. The upgrade migration safely removes legacy fields where they still exist.
 
 ## Governing access rule
 
-A subscribed parent has access to all Parent Portal features. There are no per-feature permissions or restrictions. The subscription entitlement is evaluated for the school to which the child belongs. A subscription for one school must not unlock another school's homework.
+A parent must have both:
+1. An active parent/student relationship with the child.
+2. An active subscription entitlement for that child's school (or a school-paid subscription).
 
-The existing active parent/student relationship remains the boundary for which children a parent may access.
+When both conditions pass, all Parent Portal features are available for that child. No separate feature-level permission checks are used.
 
 ## Not yet implemented
 
