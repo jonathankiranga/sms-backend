@@ -442,7 +442,7 @@ router.delete('/:schoolId/parents/:parentAccountId/students/:studentId', async (
   }
 });
 
-// Update a parent's email address. The parent must still verify it through OTP.
+// Update a parent's OTP login email. No separate email-verification step is required.
 router.put('/:schoolId/parents/:parentAccountId/contact', async (req, res) => {
   const head = await requireSchoolManager(req, res);
   if (!head) return;
@@ -472,7 +472,7 @@ router.put('/:schoolId/parents/:parentAccountId/contact', async (req, res) => {
     );
     if (!linked.length) {
       await conn.rollback();
-      return res.status(404).json({ error: 'Parent is not linked to an active student in this school.' });
+      return res.status(404).json({ error: 'Parent is not linked to a student in this school.' });
     }
 
     if (email) {
@@ -498,7 +498,10 @@ router.put('/:schoolId/parents/:parentAccountId/contact', async (req, res) => {
         `INSERT INTO parent_account_contacts
            (parent_account_id, contact_type, contact_value, is_primary, verified_at)
          VALUES (?, 'email', ?, 1, NULL)
-         ON DUPLICATE KEY UPDATE is_primary = 1`,
+         ON DUPLICATE KEY UPDATE
+           verified_at = IF(LOWER(TRIM(contact_value)) = VALUES(contact_value), verified_at, NULL),
+           contact_value = VALUES(contact_value),
+           is_primary = 1`,
         [accountId, email]
       );
       await conn.execute(
