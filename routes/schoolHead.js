@@ -167,7 +167,7 @@ router.post('/:schoolId/parents', async (req, res) => {
       `INSERT INTO parent_profiles (parent_phone, full_name, is_premium, parent_account_id)
        VALUES (?, ?, FALSE, ?)
        ON DUPLICATE KEY UPDATE
-         full_name = COALESCE(NULLIF(VALUES(full_name), ''), full_name),
+         full_name = COALESCE(NULLIF(full_name, ''), VALUES(full_name)),
          parent_account_id = VALUES(parent_account_id)`,
       [phone, fullName, parentAccountId]
     );
