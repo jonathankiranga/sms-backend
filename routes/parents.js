@@ -185,17 +185,13 @@ router.post('/verify-otp', wrap(async (req, res) => {
         );
         await connection.execute(
           `INSERT INTO parent_student_relationships
-             (parent_account_id, student_id, school_id, relationship_type, is_primary,
-              can_view_results, can_view_fees, status)
-           SELECT ?, student_id, school_id, relationship_type, is_primary,
-                  can_view_results, can_view_fees, status
+             (parent_account_id, student_id, school_id, relationship_type, is_primary, status)
+           SELECT ?, student_id, school_id, relationship_type, is_primary, status
            FROM parent_student_relationships
            WHERE parent_account_id = ?
            ON DUPLICATE KEY UPDATE
              relationship_type = COALESCE(parent_student_relationships.relationship_type, VALUES(relationship_type)),
              is_primary = GREATEST(parent_student_relationships.is_primary, VALUES(is_primary)),
-             can_view_results = LEAST(parent_student_relationships.can_view_results, VALUES(can_view_results)),
-             can_view_fees = LEAST(parent_student_relationships.can_view_fees, VALUES(can_view_fees)),
              status = IF(parent_student_relationships.status = 'active' OR VALUES(status) = 'active', 'active', 'inactive')`,
           [accountId, duplicateId]
         );
@@ -384,7 +380,7 @@ router.get('/account-dashboard', requireParentSession, wrap(async (req, res) => 
 
   const [children] = await req.db.execute(
     `SELECT s.student_id, s.full_name, c.class_name, s.school_id, sc.school_name,
-       r.relationship_type, r.can_view_results, r.can_view_fees,
+       r.relationship_type,
        (SELECT al.status FROM attendance_logs al WHERE al.student_id = s.student_id ORDER BY al.attendance_date DESC LIMIT 1) AS last_attendance,
        (SELECT al.attendance_date FROM attendance_logs al WHERE al.student_id = s.student_id ORDER BY al.attendance_date DESC LIMIT 1) AS last_date,
        (SELECT al.marked_at FROM attendance_logs al WHERE al.student_id = s.student_id ORDER BY al.attendance_date DESC LIMIT 1) AS arrival_time,
@@ -1006,7 +1002,7 @@ router.get('/academic-records/:phone', requireParentSession, wrap(async (req, re
        JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
        JOIN classes c ON s.class_id = c.class_id
        WHERE r.parent_account_id = ? AND r.status = 'active'
-         AND r.can_view_results = 1 AND s.enrollment_status = 'Active'`,
+         AND s.enrollment_status = 'Active'`,
       [req.parentAccountId]
     );
   } else {
