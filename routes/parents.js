@@ -995,7 +995,7 @@ router.get('/academic-records/:phone', requireParentSession, wrap(async (req, re
        FROM students s
        JOIN classes c ON s.class_id = c.class_id
        JOIN student_parent_map m ON s.student_id = m.student_id
-       WHERE m.parent_phone = ? AND s.enrollment_status = 'Active'`,
+       WHERE m.parent_phone = ?`,
       [phone]
     );
   }
