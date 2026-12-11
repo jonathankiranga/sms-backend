@@ -321,3 +321,112 @@ For a parent session, the middleware:
 For non-parent report access, it resolves an active staff identity and applies the staff role and school-scope checks. The middleware therefore separates parent report access from staff access, and the parent entitlement check is school-specific rather than relying only on a profile-wide premium flag.
 
 This completes the source trace for the Parent Portal's academic report PDF access path. It is distinct from `GET /api/parents/academic-records/:phone`, which returns the portal's learning-area summary/archive data and uses the relationship's `can_view_results` permission but does not apply the report-PDF premium gate in that route.
+
+
+## 12. School administration access and route mounting
+
+The backend mounts the school administration router at `/api/school-head` and the parent router at `/api/parents` in `server.js`. The router paths described below are relative to those prefixes.
+
+The school administration router uses staff-session authorization:
+- `requireSchoolManager` accepts an active staff membership whose role is `head` or `school_admin`, and whose `school_id` matches the school in the URL.
+- The school manager check is performed within the individual school-management routes, including parent contact and parent-student relationship operations.
+- The separate `requireHead` helper is stricter and accepts only the `head` role. It is used by headteacher-only operations elsewhere in the router.
+
+The server attaches the MySQL connection pool to each request as `req.db`. It also applies an OTP request rate limiter to `/api/parents/request-otp`. Parent account routes use their own `requireParentSession` middleware; this is separate from staff-session authorization.
+
+## 13. How school administration creates and maintains parent links
+
+### Parent and student lists
+
+The school manager can retrieve:
+- `GET /api/school-head/:schoolId/parents`: parent accounts associated with relationships in that school, including parent name, canonical phone, primary email, email verification timestamp, active/inactive linked-student counts, and active student names.
+- `GET /api/school-head/:schoolId/students`: school students with class name and the primary active parent account ID and primary email, where present.
+- `GET /api/school-head/:schoolId/parents/:parentAccountId/students`: relationship records for one parent in that school, including learner, admission number, class, relationship type, primary flag, result/fee permissions and relationship status.
+
+The list of parent accounts is school-scoped through `parent_student_relationships`; it is not a separate unrelated directory of contacts.
+
+### Linking an existing parent to another learner
+
+`POST /api/school-head/:schoolId/parents/:parentAccountId/students` links an existing parent account to an existing student in the same school. It does not create a new parent account.
+
+The request can specify:
+- `student_id`
+- `relationship_type` (accepted values include Parent/Guardian, Mother, Father, Guardian, Grandparent and Other)
+- `is_primary`
+- `can_view_results`
+- `can_view_fees`
+
+The route validates both the parent account and the student against the school, then writes the school-scoped `parent_student_relationships` record. If the relationship is primary, it first clears the primary flag for the other parent relationships for that learner in that school. It also creates the corresponding legacy `student_parent_map` phone mapping when the parent account has a canonical phone.
+
+### Deactivating a parent–learner link
+
+`DELETE /api/school-head/:schoolId/parents/:parentAccountId/students/:studentId` deactivates the relationship and clears its primary flag. It does not delete the parent account or student. The route also removes the matching legacy phone-to-student mapping so the legacy phone-based portal path does not continue to see that relationship.
+
+### Creating a student with a parent phone
+
+`POST /api/school-head/:schoolId/students` accepts the student details plus optional `parent_phone` and `parent_name`.
+
+When a parent phone is supplied, the backend:
+1. Normalizes the Kenyan phone number.
+2. Creates or reuses the global parent account for that canonical phone.
+3. Creates or reuses the legacy `parent_profiles` row and associates it with the account, rejecting a conflicting profile association.
+4. Adds the phone to `parent_account_contacts` if not already present.
+5. Creates the legacy `student_parent_map` entry.
+6. Creates an active `parent_student_relationships` entry for the new student and school.
+
+This is an inline parent-linking path during student creation. The separate Parents & Contacts operations are used to link an already-existing parent account to an already-existing learner.
+
+## 14. Parent email lifecycle in school administration
+
+The source provides two school-manager paths for maintaining a parent's email.
+
+1. `PUT /api/school-head/:schoolId/parents/:parentAccountId/contact` updates or removes the email directly on a parent account. It checks that the parent account has a relationship in the specified school, validates email syntax, rejects an email already assigned to a different parent account, updates the legacy profile email field, and writes/removes the corresponding `parent_account_contacts` email contact. A newly saved email has `verified_at = NULL`.
+2. `PUT /api/school-head/:schoolId/students/:studentId` can accept `guardian_email`. It resolves the learner's active primary parent account and updates that account's email contact. If the learner has no active primary parent link, the route directs the operator to link the parent in Parents & Contacts first. Changing the email resets its verification timestamp; sending an empty email removes the account's email contact.
+
+The first path is account-oriented and is the direct contact-management operation. The second is available from the student edit workflow but deliberately relies on an existing primary parent-account relationship. The email is associated with the parent account, not stored as an independent student email.
+
+The school manager can send the portal access link through:
+`POST /api/school-head/:schoolId/parents/:parentAccountId/send-portal-link`.
+
+That operation requires the parent to be actively linked to an active student in the school and to have a registered primary email. It sends the portal URL to that email through the messaging service. It does not itself verify the email or sign the parent in; OTP remains the authentication mechanism.
+
+## 15. Parent Portal learning and attendance views
+
+The Parent Portal frontend API client calls the backend for the consolidated account dashboard, legacy phone dashboard/school list, subscription status, payment status, academic records and attendance. The active consolidated dashboard and newer account-based routes use the verified parent session.
+
+### Academic records
+
+`GET /api/parents/academic-records/:phone` requires a verified parent session. For a consolidated parent account, the backend retrieves active linked learners through `parent_student_relationships` and requires `can_view_results = 1`. A legacy phone-mapping branch remains for older sessions.
+
+For each learner, the endpoint combines current-term assessment results and exam results by learning area. It uses recorded CBC performance levels where available and can map an individual score against the school's configured rubric when a recorded level is absent. The response includes archived year/term data where historical records exist. The implementation explicitly uses performance levels rather than averaging results into a single score.
+
+### Attendance history
+
+`GET /api/parents/:student_id/attendance` requires a consolidated parent account. It verifies that the requested learner is actively linked to the authenticated parent account and is actively enrolled before returning attendance records. The response is paginated newest-first, with a default page size of 30 and a maximum of 100 records per page.
+
+The Parent Portal UI exposes attendance history per learner and a control to load older pages. The consolidated dashboard also provides attendance/payment summary information for the learner cards.
+
+### Parent-facing feature boundary established so far
+
+From the routes and frontend inspected in this pass, the parent-facing functions confirmed are:
+- OTP sign-in and consolidated family/school dashboard.
+- School-specific subscription purchase and payment confirmation.
+- Learner academic records, including current and archived performance-level views.
+- Learner attendance history.
+- Dashboard-level fee/payment summary information.
+
+The full fee-record detail journey and any additional parent-facing modules have not yet been traced end-to-end; those remain for a later learning pass rather than being assumed from the dashboard summary.
+
+## 16. Source revisions reviewed in this pass
+
+- Backend repository: `jonathankiranga/sms-backend`, branch `main`.
+- `routes/parents.js`: blob `9d494c712f2e863870b2806ab3f4ae32ff366e7a`.
+- `routes/schoolHead.js`: blob `1dcb68c3b96a4cbfbba6b14941e467a68c85ae1b`.
+- `server.js`: blob `d4ebd3f75b227030bf9a0719badf5109a50d6b5d`.
+- Parent frontend: `jonathankiranga/parent-frontend`, branch `master`.
+- `src/pages/ParentPortal.jsx`: blob `35e9be871eca5212fd066c95dd531ea66c35d332`.
+- `src/utils/api.js`: blob `b8b9ba13216e59525d1e81b98dce37b0506dfc98`.
+
+These are source revisions observed during this review. They do not establish the exact code revision deployed in production.
+
+**Review status:** Parent identity, parent-to-student relationship management, email lifecycle, parent academic records and attendance routes have now been traced at source level. The next learning areas are the school-side frontend screens for Parents & Contacts, the full fee-record flow, and the student lifecycle/import paths that create or alter parent relationships. No business-logic code has been changed.
