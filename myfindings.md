@@ -305,3 +305,19 @@ The review so far establishes the parent-facing source paths and the main backen
 - The complete authorization and data-selection rules for the assessment PDF endpoint and all other school/staff workflows.
 
 **Review progress:** Parent OTP and account consolidation, session lifecycle, consolidated dashboard, subscription initiation, callback allocation, parent academic records, attendance history and fee statement paths have now been traced from the relevant source files. No application logic was changed.
+
+
+### Assessment report-card authorization — traced through `lib/staffAuth.js`
+
+The Parent Portal's report PDF request is handled by the assessment router, which applies `requireAssessmentAccess` to its routes. That middleware reads the verified OTP session and has a parent-specific branch for GET requests to `/report/:student_id/...`.
+
+For a parent session, the middleware:
+- Requires an active `parent_student_relationships` row for the requested learner and the authenticated `parent_account_id`, with `can_view_results = 1`.
+- Resolves the learner's school and its `premium_payment_model`.
+- Allows the report without a parent-paid subscription when the school payment model is `school`.
+- Otherwise requires a paid, unexpired `premium_subscriptions` row for that parent account and the learner's specific school.
+- Sets the parent-session context and allows the report route to continue only after those checks.
+
+For non-parent report access, it resolves an active staff identity and applies the staff role and school-scope checks. The middleware therefore separates parent report access from staff access, and the parent entitlement check is school-specific rather than relying only on a profile-wide premium flag.
+
+This completes the source trace for the Parent Portal's academic report PDF access path. It is distinct from `GET /api/parents/academic-records/:phone`, which returns the portal's learning-area summary/archive data and uses the relationship's `can_view_results` permission but does not apply the report-PDF premium gate in that route.
