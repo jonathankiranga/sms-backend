@@ -356,8 +356,7 @@ async function requireParentSession(req, res, next) {
 }
 
 // GET /api/parents/account-dashboard
-// Consolidated family view: all active children linked to this global parent
-// account, regardless of which school or legacy parent phone they were registered under.
+// Consolidated family view: all linked children, regardless of relationship or enrollment status.
 router.get('/account-dashboard', requireParentSession, wrap(async (req, res) => {
   if (!req.parentAccountId) return res.status(403).json({ error: 'Global parent account migration is required' });
 
@@ -373,7 +372,7 @@ router.get('/account-dashboard', requireParentSession, wrap(async (req, res) => 
      JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
      JOIN classes c ON c.class_id = s.class_id
      JOIN schools sc ON sc.school_id = r.school_id
-     WHERE r.parent_account_id = ? AND r.status = 'active' AND s.enrollment_status = 'Active'
+     WHERE r.parent_account_id = ?
      ORDER BY sc.school_name, s.full_name`,
     [req.parentAccountId]
   );
@@ -467,7 +466,7 @@ router.get('/my-schools/:phone', requireParentSession, wrap(async (req, res) => 
     `SELECT DISTINCT sc.school_id, sc.school_name, sc.region, sc.contact_phone,
             COUNT(s.student_id) AS children_count
      FROM student_parent_map m
-     JOIN students s ON m.student_id = s.student_id AND s.enrollment_status = 'Active'
+     JOIN students s ON m.student_id = s.student_id
      JOIN schools sc ON s.school_id = sc.school_id
      WHERE m.parent_phone = ?
      GROUP BY sc.school_id, sc.school_name, sc.region, sc.contact_phone
@@ -493,7 +492,7 @@ router.get('/dashboard/:phone', requireParentSession, wrap(async (req, res) => {
      JOIN classes c ON s.class_id = c.class_id
      JOIN schools sc ON s.school_id = sc.school_id
      JOIN student_parent_map m ON s.student_id = m.student_id
-     WHERE m.parent_phone = ? AND s.enrollment_status = 'Active'
+     WHERE m.parent_phone = ?
        ${filterSchoolId ? 'AND s.school_id = ?' : ''}
      ORDER BY sc.school_name, s.full_name`,
     filterSchoolId ? [phone, filterSchoolId] : [phone]
@@ -652,8 +651,7 @@ router.post('/upgrade', requireParentSession, wrap(async (req, res) => {
        FROM parent_student_relationships r
        JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
        JOIN schools sc ON sc.school_id = r.school_id
-       WHERE r.parent_account_id = ? AND r.status = 'active'
-         AND s.enrollment_status = 'Active'${school_id ? ' AND s.school_id = ?' : ''}`,
+       WHERE r.parent_account_id = ?${school_id ? ' AND s.school_id = ?' : ''}`,
       [req.parentAccountId, school_id]
     );
   } else {
@@ -662,7 +660,7 @@ router.post('/upgrade', requireParentSession, wrap(async (req, res) => {
        FROM students s
        JOIN student_parent_map m ON s.student_id = m.student_id
        JOIN schools sc ON s.school_id = sc.school_id
-       WHERE m.parent_phone = ? AND s.enrollment_status = 'Active'${scopeSql}`,
+       WHERE m.parent_phone = ?${scopeSql}`,
       [billingPhone, ...scopeParams]
     );
   }
@@ -804,8 +802,8 @@ router.get('/premium-status/:phone', wrap(async (req, res) => {
   );
 
   const [childCountRows] = await req.db.execute(
-    'SELECT COUNT(*) AS child_count FROM student_parent_map m JOIN students s ON m.student_id = s.student_id WHERE m.parent_phone = ? AND s.enrollment_status = ?',
-    [phone, 'Active']
+    'SELECT COUNT(*) AS child_count FROM student_parent_map m JOIN students s ON m.student_id = s.student_id WHERE m.parent_phone = ?',
+    [phone]
   );
   const childCount = childCountRows[0]?.child_count || 0;
 
@@ -988,8 +986,7 @@ router.get('/academic-records/:phone', requireParentSession, wrap(async (req, re
        FROM parent_student_relationships r
        JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
        JOIN classes c ON s.class_id = c.class_id
-       WHERE r.parent_account_id = ? AND r.status = 'active'
-         AND s.enrollment_status = 'Active'`,
+       WHERE r.parent_account_id = ?`,
       [req.parentAccountId]
     );
   } else {
@@ -1151,8 +1148,7 @@ router.get('/academic-records/:phone', requireParentSession, wrap(async (req, re
 
 
 // GET /api/parents/:student_id/attendance
-// Attendance history is available only to a verified parent account with an
-// active relationship to the learner. Results are paginated newest first.
+// Attendance history is available to a verified parent account linked to the learner. Results are paginated newest first.
 router.get('/:student_id/attendance', requireParentSession, wrap(async (req, res) => {
   if (!req.parentAccountId) return res.status(403).json({ error: 'A consolidated parent account is required' });
 
@@ -1164,7 +1160,7 @@ router.get('/:student_id/attendance', requireParentSession, wrap(async (req, res
      FROM parent_student_relationships r
      JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
      WHERE r.parent_account_id = ? AND r.student_id = ?
-       AND r.status = 'active' AND s.enrollment_status = 'Active'
+       
      LIMIT 1`,
     [req.parentAccountId, studentId]
   );
