@@ -100,6 +100,21 @@ const EMAIL_TEMPLATE_DEFAULTS = {
   }
 };
 
+function validateOtpHtml(html) {
+  const value = String(html === undefined || html === null ? '' : html);
+  if (!value.trim()) return { valid: false, reason: 'OTP email HTML cannot be empty.' };
+  if (!/{{\\s*otp_code\\s*}}/.test(value)) {
+    return { valid: false, reason: 'OTP email HTML must contain the {{otp_code}} placeholder.' };
+  }
+  if (/<[^<>]*$/.test(value)) {
+    return { valid: false, reason: 'OTP email HTML ends with an incomplete HTML tag.' };
+  }
+  if (/\\\\+</.test(value)) {
+    return { valid: false, reason: 'OTP email HTML contains an escaped opening angle bracket.' };
+  }
+  return { valid: true, reason: null };
+}
+
 function escapeEmailValue(value) {
   return String(value === undefined || value === null ? '' : value)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -143,11 +158,9 @@ async function getEmailTemplate(db, key) {
   // A malformed or truncated saved OTP template can expose raw HTML in the
   // recipient's message. Fall back to the complete built-in template instead.
   if (key === 'otp_verification') {
-    const html = String(template.html || '');
-    const hasCodeToken = html.includes('{{otp_code}}');
-    const hasIncompleteTag = /<[^>]*$/.test(html) || /\\\\</.test(html);
-    if (!hasCodeToken || hasIncompleteTag) {
-      console.warn('[EMAIL TEMPLATE] Invalid saved OTP HTML; using the built-in template.');
+    const validation = validateOtpHtml(template.html);
+    if (!validation.valid) {
+      console.warn('[EMAIL TEMPLATE] Invalid saved OTP HTML (' + validation.reason + '); using the built-in template.');
       template.html = defaults.html;
     }
   }
@@ -379,5 +392,5 @@ module.exports = {
   sendAbsenceAlert, sendOtp, sendTemplate, sendSms, sendEmailOtp,
   sendAssessmentAlert, sendFeeReminder,
   sendConsecutiveAbsenceAlert, sendBroadcast, sendTermsAcceptanceEmail, sendPointOfContactEmail, sendPortalAccessEmail,
-  EMAIL_TEMPLATE_DEFAULTS, getEmailTemplate, sendEmailTemplateTest
+  EMAIL_TEMPLATE_DEFAULTS, getEmailTemplate, sendEmailTemplateTest, validateOtpHtml
 };
