@@ -532,7 +532,7 @@ app.use('/api/merchants', merchantRoutes);
 async function cleanupExpiredMarketImages() {
   try {
     await pool.execute(
-      'UPDATE products SET image_data = NULL, image_mime = NULL, image_expires_at = NULL WHERE image_data IS NOT NULL AND image_expires_at IS NOT NULL AND image_expires_at <= CURDATE()'
+      'UPDATE products SET image_data = NULL, image_mime = NULL, image_expires_at = NULL WHERE image_data IS NOT NULL AND image_expires_at IS NOT NULL AND image_expires_at < CURDATE()'
     );
   } catch (error) {
     // The products table is created lazily when the marketplace is first used.
