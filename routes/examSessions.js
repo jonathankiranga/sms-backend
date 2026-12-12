@@ -146,7 +146,11 @@ router.get('/strand-tree', async (req, res) => {
     }
 
     const sqlTerm = term ? 'AND st.term = ?' : '';
-    const params = term ? [school_id, classRows[0].level_name, term] : [school_id, classRows[0].level_name];
+    // Placeholder order follows SQL order: the term predicate is in the JOIN
+    // before the school/grade predicates in the WHERE clause.
+    const params = term
+      ? [term, school_id, classRows[0].level_name]
+      : [school_id, classRows[0].level_name];
     const [rows] = await req.db.execute(
       `SELECT la.area_id, la.area_name,
               st.strand_id, st.strand_name, st.term,
