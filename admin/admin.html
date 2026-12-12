@@ -189,10 +189,10 @@ tbody tr:hover{background:var(--hover)}
           <div class="nav-item" data-section="schools"><span class="icon">&#x1F3EB;</span><span>Schools</span></div>
           <div class="nav-item" data-section="classes"><span class="icon">&#x1F4DA;</span><span>Classes</span></div>
           <div class="nav-item" data-section="students"><span class="icon">&#x1F393;</span><span>Students</span></div>
-          <div class="nav-item" data-section="parents"><span class="icon">&#x1F46A;</span><span>Parents &amp; Contacts</span></div>
           <div class="nav-item" data-section="teachers"><span class="icon">&#x1F469;&#x200D;&#x1F3EB;</span><span>Teachers &amp; Bursars</span></div>
         </div>
       </div>
+      <div class="nav-item" data-section="parents" style="margin:8px 18px"><span class="icon">&#x1F46A;</span><span>Parents &amp; Contacts</span></div>
       <div class="nav-group" data-nav-group="finance">
         <button class="nav-group-toggle" type="button" onclick="toggleNavGroup('finance')"><span class="group-icon">&#x1F4B0;</span><span class="group-name">Finance</span><span class="chevron">&#x25BE;</span></button>
         <div class="nav-group-items">
@@ -213,6 +213,8 @@ tbody tr:hover{background:var(--hover)}
           <div class="nav-item" data-section="emailtemplates"><span class="icon">&#x2709;&#xFE0F;</span><span>Email Templates</span></div>
           <div class="nav-item" data-section="reportsettings"><span class="icon">&#x1F4C4;</span><span>Report Settings</span></div>
           <div class="nav-item" data-section="help"><span class="icon">&#x2753;</span><span>Help</span></div>
+          <div style="margin:10px 12px 4px;padding-top:10px;border-top:1px solid rgba(255,255,255,.16);font-size:9px;letter-spacing:.08em;color:rgba(255,255,255,.45);text-transform:uppercase">Restricted administration</div>
+          <div class="nav-item" data-section="dangerzone"><span class="icon">&#x26A0;&#xFE0F;</span><span>Destructive Actions</span></div>
         </div>
       </div>
     </div>
@@ -389,7 +391,8 @@ function loadSection(name) {
     settings: ['Settings', 'Pricing & configuration'],
     emailtemplates: ['Email Templates', 'Edit system email subjects and content'],
     'reportsettings': ['Report Settings', 'Configure per-school report layout & content'],
-    help: ['Help & Guide', 'How to use the Education APP']
+    help: ['Help & Guide', 'How to use the Education APP'],
+    dangerzone: ['Restricted Administration', 'Irreversible school deletion — use only when explicitly authorised']
   };
   var t = titles[name] || ['', ''];
   document.getElementById('section-title').textContent = t[0];
@@ -531,10 +534,34 @@ function showAddSchool() {
 }
 
 function deleteSchool(id) {
-  if (!confirm('Delete school ' + id + '? This removes ALL associated data.')) return;
-  api('/schools/' + id, { method: 'DELETE' })
-    .then(function() { renderSchools(); showMsg('schools-msg', 'Deleted', true); })
-    .catch(function(e) { showMsg('schools-msg', e.message, false); });
+  var typedId = prompt('RESTRICTED ACTION: Type the exact school ID (' + id + ') to continue. This permanently deletes the school and its associated data.');
+  if (typedId === null || typedId.trim() !== id) {
+    alert('School ID did not match. No deletion was performed.');
+    return;
+  }
+  if (!confirm('FINAL CONFIRMATION: Permanently delete school ' + id + ' and ALL associated data? This cannot be undone.')) return;
+  api('/schools/' + encodeURIComponent(id), { method: 'DELETE' })
+    .then(function() { renderDangerzone(); alert('School ' + id + ' was deleted.'); })
+    .catch(function(e) { alert('School deletion failed: ' + e.message); });
+}
+
+function renderDangerzone() {
+  var el = document.getElementById('content');
+  el.innerHTML = '<div style="max-width:850px;border:1px solid #F3B4B4;border-left:5px solid #B91C1C;border-radius:8px;padding:18px;background:#FFF7F7;margin-bottom:18px">' +
+    '<h3 style="color:#991B1B;margin-bottom:8px">Restricted / irreversible operations</h3>' +
+    '<p style="font-size:13px;color:#7F1D1D">This area is intentionally separate from routine school management. Deleting a school permanently removes its associated data. Do not use this action for suspension, archiving or temporary access changes.</p>' +
+    '</div><div id="dangerzone-list"><div style="padding:24px;text-align:center">Loading schools...</div></div>';
+  api('/schools').then(function(d) {
+    var rows = d.schools || [];
+    var list = document.getElementById('dangerzone-list');
+    if (!rows.length) { list.innerHTML = '<div class="empty">No schools available.</div>'; return; }
+    list.innerHTML = '<div class="table-wrap"><table><thead><tr><th>School</th><th>School ID</th><th>Region</th><th>Restricted action</th></tr></thead><tbody>' +
+      rows.map(function(s) {
+        return '<tr><td><b>' + escapeHtml(s.school_name || '') + '</b></td><td style="font-family:monospace">' + escapeHtml(s.school_id || '') + '</td><td>' + escapeHtml(s.region || '—') + '</td><td><button class="btn-del" onclick="deleteSchool(' + JSON.stringify(String(s.school_id || '')) + ')">Permanently delete…</button></td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }).catch(function(e) {
+    document.getElementById('dangerzone-list').innerHTML = '<div class="msg error" style="display:block">' + escapeHtml(e.message) + '</div>';
+  });
 }
 
 function showMpesaCallbacks(schoolId) {
