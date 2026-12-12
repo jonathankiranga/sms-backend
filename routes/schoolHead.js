@@ -1647,8 +1647,11 @@ router.put('/:schoolId/assignments/:teacherId', async (req, res) => {
       return res.status(400).json({ error: 'A class teacher designation must belong to a class assigned to this teacher.' });
     }
     // Teacher must belong to this school
-    const [t] = await req.db.execute('SELECT teacher_id FROM teachers WHERE teacher_id = ? AND school_id = ?', [req.params.teacherId, req.params.schoolId]);
+    const [t] = await req.db.execute('SELECT teacher_id, role FROM teachers WHERE teacher_id = ? AND school_id = ?', [req.params.teacherId, req.params.schoolId]);
     if (t.length === 0) return res.status(404).json({ error: 'Teacher not found in this school' });
+    if (classTeacherIds.length && t[0].role !== 'teacher') {
+      return res.status(400).json({ error: 'Only a staff member with the Teacher role can be designated as a class teacher.' });
+    }
     // Classes must belong to this school
     if (ids.length > 0) {
       const [c] = await req.db.execute(
