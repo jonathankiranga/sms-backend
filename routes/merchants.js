@@ -245,7 +245,7 @@ async function ensureMarketTables(db) {
 
 async function cleanupExpiredMarketImages(db) {
   await db.execute(
-    'UPDATE products SET image_data = NULL, image_mime = NULL, image_expires_at = NULL WHERE image_data IS NOT NULL AND image_expires_at IS NOT NULL AND image_expires_at < CURDATE()'
+    'UPDATE products SET image_data = NULL, image_mime = NULL WHERE image_data IS NOT NULL AND image_expires_at IS NOT NULL AND image_expires_at < CURDATE()'
   );
 }
 
