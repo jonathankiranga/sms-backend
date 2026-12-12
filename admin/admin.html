@@ -689,7 +689,7 @@ function renderParentsTable(filter) {
           '<button class="btn-add-sm" onclick="manageParentDemoAccess(' + Number(p.parent_account_id) + ')">Exempt Parent (1 hour)</button> ' +
           '<button class="btn-add-sm" onclick="editParentContact(' + Number(p.parent_account_id) + ')">Manage Email</button> ' +
           (p.email ? '<button class="btn-add-sm" onclick="sendPortalAccessLink(\\'parent\\',' + Number(p.parent_account_id) + ')">Send Portal Link</button> ' : '') +
-          '</td></tr>'';
+          '</td></tr>';
       }).join('') +
     '</tbody></table></div>' : '<div class="empty">No parent accounts found.</div>');
 }
