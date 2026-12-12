@@ -224,6 +224,7 @@ async function ensureMarketTables(db) {
     price DECIMAL(10,2) NOT NULL DEFAULT 0,
     image_url TEXT NULL,
     image_data MEDIUMBLOB NULL,
+    image_mime VARCHAR(30) NULL,
     image_expires_at DATE NULL,
     target_school_id CHAR(9) NULL,
     active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -237,13 +238,14 @@ async function ensureMarketTables(db) {
   );
   const columnNames = new Set(columns.map(row => row.COLUMN_NAME));
   if (!columnNames.has('image_data')) await db.execute('ALTER TABLE products ADD COLUMN image_data MEDIUMBLOB NULL AFTER image_url');
-  if (!columnNames.has('image_expires_at')) await db.execute('ALTER TABLE products ADD COLUMN image_expires_at DATE NULL AFTER image_data');
+  if (!columnNames.has('image_mime')) await db.execute('ALTER TABLE products ADD COLUMN image_mime VARCHAR(30) NULL AFTER image_data');
+  if (!columnNames.has('image_expires_at')) await db.execute('ALTER TABLE products ADD COLUMN image_expires_at DATE NULL AFTER image_mime');
   marketTablesReady = true;
 }
 
 async function cleanupExpiredMarketImages(db) {
   await db.execute(
-    'UPDATE products SET image_data = NULL, image_expires_at = NULL WHERE image_data IS NOT NULL AND image_expires_at IS NOT NULL AND image_expires_at <= CURDATE()'
+    'UPDATE products SET image_data = NULL, image_mime = NULL, image_expires_at = NULL WHERE image_data IS NOT NULL AND image_expires_at IS NOT NULL AND image_expires_at <= CURDATE()'
   );
 }
 
@@ -276,11 +278,11 @@ router.get('/market/products/:productId/image', wrap(async (req, res) => {
   await ensureMarketTables(req.db);
   await cleanupExpiredMarketImages(req.db);
   const [rows] = await req.db.execute(
-    'SELECT image_data FROM products WHERE product_id = ? AND active = TRUE AND image_data IS NOT NULL AND (image_expires_at IS NULL OR image_expires_at > CURDATE()) LIMIT 1',
+    'SELECT image_data, image_mime FROM products WHERE product_id = ? AND active = TRUE AND image_data IS NOT NULL AND (image_expires_at IS NULL OR image_expires_at > CURDATE()) LIMIT 1',
     [req.params.productId]
   );
   if (!rows.length) return res.status(404).end();
-  res.setHeader('Content-Type', 'image/jpeg');
+  res.setHeader('Content-Type', rows[0].image_mime || 'application/octet-stream');
   res.setHeader('Cache-Control', 'public, max-age=300');
   res.send(rows[0].image_data);
 }));
@@ -322,8 +324,8 @@ router.post('/products/:productId/image', (req, res, next) => {
     return res.status(415).json({ error: 'Upload a valid JPG, PNG or WebP image.' });
   }
   const [updated] = await req.db.execute(
-    'UPDATE products SET image_data = ?, image_expires_at = ?, image_url = NULL WHERE product_id = ? AND merchant_id = ?',
-    [req.body, expiresAt, req.params.productId, merchantId]
+    'UPDATE products SET image_data = ?, image_mime = ?, image_expires_at = ?, image_url = NULL WHERE product_id = ? AND merchant_id = ?',
+    [req.body, type, expiresAt, req.params.productId, merchantId]
   );
   if (!updated.affectedRows) return res.status(404).json({ error: 'Product listing not found for this merchant.' });
   res.json({ saved: true, image_expires_at: expiresAt });
