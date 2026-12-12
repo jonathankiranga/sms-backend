@@ -871,15 +871,23 @@ router.get('/schools/:id/details', async (req, res) => {
     });
   }
 
-  // Who has paid premium — subscription revenue for the admin (not school fees)
+  // Who has paid premium — subscription revenue for this school's linked parents (not school fees).
+  // Use the same parent-account relationships as the Parent Portal; do not filter by student enrollment status.
   const [parents] = await req.db.execute(
-    `SELECT spm.parent_phone, pp.full_name AS parent_name, pp.is_premium, pp.premium_expires_at,
-       COUNT(s.student_id) AS child_count
-     FROM student_parent_map spm
-     JOIN students s ON spm.student_id = s.student_id AND s.school_id = ? AND s.enrollment_status = 'Active'
-     LEFT JOIN parent_profiles pp ON spm.parent_phone = pp.parent_phone
-     GROUP BY spm.parent_phone, pp.full_name, pp.is_premium, pp.premium_expires_at
-     ORDER BY pp.full_name`, [id]);
+    `SELECT pa.canonical_parent_phone AS parent_phone,
+       COALESCE(NULLIF(pp.full_name, ''), NULLIF(pa.full_name, ''), 'Unknown') AS parent_name,
+       pp.is_premium, pp.premium_expires_at,
+       COUNT(DISTINCT s.student_id) AS child_count
+     FROM parent_student_relationships r
+     JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
+     JOIN parent_accounts pa ON pa.parent_account_id = r.parent_account_id
+     LEFT JOIN parent_profiles pp
+       ON pp.parent_account_id = pa.parent_account_id
+      AND pp.parent_phone = pa.canonical_parent_phone
+     WHERE r.school_id = ?
+     GROUP BY pa.parent_account_id, pa.canonical_parent_phone, pa.full_name,
+              pp.full_name, pp.is_premium, pp.premium_expires_at
+     ORDER BY parent_name`, [id]);
   const [activeSubs] = await req.db.execute(
     `SELECT parent_phone, term FROM premium_subscriptions
      WHERE school_id = ? AND year = ? AND payment_status = 'paid'
