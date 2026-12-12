@@ -220,6 +220,42 @@ router.get('/areas', async (req, res) => {
   res.json({ areas: rows });
 });
 
+// POST /api/assessments/seed-curriculum — seed one grade for the signed-in school.
+router.post('/seed-curriculum', async (req, res) => {
+  const schoolId = req.staff && req.staff.school_id;
+  const levelName = String(req.body.level_name || '').trim();
+  if (!schoolId) return res.status(403).json({ error: 'A school staff session is required' });
+  if (!['head', 'school_admin'].includes(req.staff.role)) {
+    return res.status(403).json({ error: 'Only the headteacher or school administrator can seed curriculum data' });
+  }
+  if (!levelName) return res.status(400).json({ error: 'Select a grade before importing the curriculum' });
+
+  const conn = await req.db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const { seedLearningAreas, seedStrands } = require('../lib/cbcSeedData');
+    const areas = await seedLearningAreas(conn, schoolId, levelName);
+    const strands = await seedStrands(conn, schoolId, levelName);
+    await conn.commit();
+    res.json({
+      success: true,
+      level_name: levelName,
+      areas_added: areas.areas_added,
+      areas_skipped: areas.skipped,
+      strands_added: strands.strands_added,
+      sub_strands_added: strands.sub_strands_added,
+      existing_records_skipped: strands.skipped,
+      areas_without_catalog: strands.no_catalog
+    });
+  } catch (err) {
+    await conn.rollback();
+    console.error('[CURRICULUM SEED]', err);
+    res.status(500).json({ error: err.message || 'Could not import curriculum data' });
+  } finally {
+    conn.release();
+  }
+});
+
 // GET /api/assessments/strands?area_id=X&term=Term 1
 router.get('/strands', async (req, res) => {
   const { area_id, term } = req.query;
