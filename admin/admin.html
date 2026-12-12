@@ -760,7 +760,7 @@ function manageParentDemoAccess(accountId) {
     openModal('Parent Portal Demo Access — ' + (parent.parent_name || parent.account_name || parent.parent_phone),
       '<div class="hint" style="margin-bottom:12px">Temporary access applies to one school only. The parent must still have an active student relationship. Maximum duration: 72 hours.</div>' +
       '<label>School</label><select id="f-demo-school">' + (schoolOptions || '<option value="">No eligible schools</option>') + '</select>' +
-      '<label style="margin-top:10px">Duration</label><select id="f-demo-duration"><option value="1">1 hour</option><option value="4">4 hours</option><option value="8">8 hours</option><option value="24" selected>24 hours</option><option value="48">48 hours</option><option value="72">72 hours</option></select>' +
+      '<label style="margin-top:10px">Duration</label><select id="f-demo-duration"><option value="1" selected>1 hour</option><option value="4">4 hours</option><option value="8">8 hours</option><option value="24">24 hours</option><option value="48">48 hours</option><option value="72">72 hours</option></select>' +
       '<label style="margin-top:10px">Demo reason</label><input id="f-demo-reason" maxlength="500" placeholder="e.g. Product demonstration for prospective school">' +
       '<div style="margin-top:16px"><b>Existing demo grants</b>' + (grants || '<p class="text-muted">No demo grants recorded.</p>') + '</div>',
       function() {
