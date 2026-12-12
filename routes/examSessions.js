@@ -73,6 +73,31 @@ router.delete('/:id', async (req, res) => {
   res.json({ deleted: true });
 });
 
+// GET /api/exam-sessions/:id/students — roster for the class attached to this CAT session
+router.get('/:id/students', async (req, res) => {
+  try {
+    const [sessions] = await req.db.execute(
+      'SELECT session_id, school_id, class_id FROM exam_sessions WHERE session_id = ?',
+      [req.params.id]
+    );
+    if (sessions.length === 0) return res.status(404).json({ error: 'CAT session not found' });
+    const session = sessions[0];
+    if (session.school_id !== req.staff.school_id) {
+      return res.status(403).json({ error: 'You can only access CAT sessions for your school' });
+    }
+
+    // CAT roster is based on the selected class, not attendance or enrollment-status filters.
+    const [students] = await req.db.execute(
+      'SELECT student_id, full_name, class_id FROM students WHERE school_id = ? AND class_id = ? ORDER BY full_name',
+      [session.school_id, session.class_id]
+    );
+    res.json({ students });
+  } catch (err) {
+    console.error('[CAT STUDENTS]', err.message);
+    res.status(500).json({ error: 'Could not load students for this CAT session' });
+  }
+});
+
 // ─── KICD STRAND TREE (Learning Area → Strand → Sub-strand) ─────
 
 // GET /api/exam-sessions/strand-tree?area_id=X
