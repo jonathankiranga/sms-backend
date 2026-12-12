@@ -497,7 +497,7 @@ function renderSchoolsTable(filter) {
     '</div>' +
     (rows.length ? '<div class="table-wrap"><table><thead><tr><th>School ID</th><th>Name</th><th>Region</th><th>Created</th><th></th></tr></thead><tbody>' +
       rows.map(function(s) {
-        return '<tr><td style="font-family:monospace;font-size:12px">' + s.school_id + '</td><td><b>' + s.school_name + '</b></td><td>' + (s.region || '&mdash;') + '</td><td class="text-muted">' + (s.created_at ? new Date(s.created_at).toLocaleDateString() : '&mdash;') + '</td><td style="width:220px;display:flex;gap:8px;justify-content:flex-end">' + '<button class="btn-add-sm" onclick="showMpesaCallbacks(\'' + s.school_id + '\')">MPESA URLs</button>' + '<button class="btn-del" onclick="deleteSchool(\'' + s.school_id + '\')">Delete</button>' + '</td></tr>';
+        return '<tr><td style="font-family:monospace;font-size:12px">' + s.school_id + '</td><td><b>' + s.school_name + '</b></td><td>' + (s.region || '&mdash;') + '</td><td class="text-muted">' + (s.created_at ? new Date(s.created_at).toLocaleDateString() : '&mdash;') + '</td><td style="width:220px;display:flex;gap:8px;justify-content:flex-end">' + '<button class="btn-add-sm" onclick="showMpesaCallbacks(\'' + s.school_id + '\')">MPESA URLs</button>' + '</td></tr>';
       }).join('') +
     '</tbody></table><div class="pagination"><span>' + rows.length + ' school' + (rows.length !== 1 ? 's' : '') + '</span></div></div>' : '<div class="empty">No schools match</div>');
 }
@@ -685,9 +685,11 @@ function renderParentsTable(filter) {
           '<td>' + escapeHtml(p.email || '—') + '</td><td>' + verified + '</td>' +
           '<td>' + Number(p.child_count || 0) + '<div class="text-muted" style="font-size:11px">' + escapeHtml(p.student_names || '') + '</div></td>' +
           '<td class="text-muted">' + escapeHtml(p.school_names || '') + '</td>' +
-          '<td><button class="btn-add-sm" onclick="editParentContact(' + Number(p.parent_account_id) + ')">Manage Email</button> ' +
-          (p.email ? '<button class="btn-add-sm" onclick="sendPortalAccessLink(\'parent\',' + Number(p.parent_account_id) + ')">Send Portal Link</button> ' : '') +
-          '<button class="btn-add-sm" onclick="manageParentDemoAccess(' + Number(p.parent_account_id) + ')" >Subscription Exemption</button></td></tr>';
+          '<td style="min-width:280px;white-space:normal">' +
+          '<button class="btn-add-sm" onclick="manageParentDemoAccess(' + Number(p.parent_account_id) + ')">Exempt Parent (1 hour)</button> ' +
+          '<button class="btn-add-sm" onclick="editParentContact(' + Number(p.parent_account_id) + ')">Manage Email</button> ' +
+          (p.email ? '<button class="btn-add-sm" onclick="sendPortalAccessLink(\\'parent\\',' + Number(p.parent_account_id) + ')">Send Portal Link</button> ' : '') +
+          '</td></tr>'';
       }).join('') +
     '</tbody></table></div>' : '<div class="empty">No parent accounts found.</div>');
 }
