@@ -1263,7 +1263,7 @@ router.post('/portal-access/send', async (req, res) => {
 });
 
 // TEMPORARY PARENT PORTAL DEMO ACCESS
-// Grants are limited to a school where the parent already has an active student relationship.
+// Grants are limited to a school where the parent has a linked student.
 router.get('/parents/:id/demo-access', async (req, res) => {
   const accountId = Number(req.params.id);
   if (!Number.isSafeInteger(accountId) || accountId <= 0) return res.status(400).json({ error: 'Invalid parent account.' });
@@ -1310,7 +1310,7 @@ router.post('/parents/:id/demo-access', async (req, res) => {
      LIMIT 1`,
     [accountId, schoolId]
   );
-  if (!links.length) return res.status(403).json({ error: 'This parent has no active student relationship with the selected school.' });
+  if (!links.length) return res.status(403).json({ error: 'This parent has no student linked to the selected school.' });
 
   const grantedBy = req.adminEmail || req.adminPhone || 'administrator';
   const [result] = await req.db.execute(
