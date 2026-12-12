@@ -389,6 +389,33 @@ router.get('/results/:assessment_id', async (req, res) => {
   res.json({ results: rows });
 });
 
+async function ensureClassTeacherSignatureSchema(db) {
+  await db.query(`CREATE TABLE IF NOT EXISTS teacher_class_assignments (
+    assignment_id INT PRIMARY KEY AUTO_INCREMENT,
+    teacher_id CHAR(9) NOT NULL,
+    class_id INT NOT NULL,
+    is_class_teacher TINYINT(1) NOT NULL DEFAULT 0,
+    assigned_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_teacher_class (teacher_id, class_id),
+    KEY idx_class_teacher (class_id, is_class_teacher),
+    FOREIGN KEY (teacher_id) REFERENCES teachers(teacher_id),
+    FOREIGN KEY (class_id) REFERENCES classes(class_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  const [columns] = await db.query("SHOW COLUMNS FROM teacher_class_assignments LIKE 'is_class_teacher'");
+  if (!columns.length) {
+    await db.query('ALTER TABLE teacher_class_assignments ADD COLUMN is_class_teacher TINYINT(1) NOT NULL DEFAULT 0');
+    await db.query('ALTER TABLE teacher_class_assignments ADD INDEX idx_class_teacher (class_id, is_class_teacher)');
+  }
+  await db.query(`CREATE TABLE IF NOT EXISTS teacher_signatures (
+    teacher_id CHAR(9) NOT NULL PRIMARY KEY,
+    school_id VARCHAR(40) NOT NULL,
+    signature_png MEDIUMBLOB NOT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    KEY idx_teacher_signatures_school (school_id),
+    CONSTRAINT fk_teacher_signatures_teacher FOREIGN KEY (teacher_id) REFERENCES teachers(teacher_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+}
+
 // GET /api/assessments/report/:student_id/:term
 router.get('/report/:student_id/:term', async (req, res) => {
   const { student_id, term } = req.params;
@@ -546,6 +573,24 @@ router.get('/report/:student_id/:term', async (req, res) => {
     attendanceParams = [student_id, reportYear];
   }
   const [attendance] = await req.db.execute(attendanceSql, attendanceParams);
+
+  await ensureClassTeacherSignatureSchema(req.db);
+  const [classTeacherRows] = await req.db.execute(
+    `SELECT t.teacher_id, t.full_name AS teacher_name, ts.signature_png
+     FROM teacher_class_assignments a
+     JOIN teachers t ON t.teacher_id = a.teacher_id AND t.school_id = ?
+     LEFT JOIN teacher_signatures ts ON ts.teacher_id = t.teacher_id AND ts.school_id = t.school_id
+     WHERE a.class_id = ? AND a.is_class_teacher = 1
+     LIMIT 1`,
+    [schoolId, student[0].class_id]
+  );
+  const classTeacher = classTeacherRows.length ? {
+    teacher_id: classTeacherRows[0].teacher_id,
+    name: classTeacherRows[0].teacher_name,
+    signature_data_url: classTeacherRows[0].signature_png
+      ? 'data:image/png;base64,' + Buffer.from(classTeacherRows[0].signature_png).toString('base64')
+      : null
+  } : null;
 
   const [reportSettings] = await req.db.execute(
     `SELECT template_name, show_teacher_name, show_teacher_signature, show_final_remarks, show_recommendation,
@@ -755,6 +800,7 @@ router.get('/report/:student_id/:term', async (req, res) => {
     next_term_start: next_term_start ? (next_term_start instanceof Date ? next_term_start.toISOString().split('T')[0] : String(next_term_start).split('T')[0]) : null,
     attendance: attendance[0],
     report_settings: settings,
+    class_teacher: classTeacher,
     learning_areas,
     // Backward-compatible fields for cumulative report and legacy clients
     areas,
