@@ -245,7 +245,7 @@ async function ensureMarketTables(db) {
 
 async function cleanupExpiredMarketImages(db) {
   await db.execute(
-    'UPDATE products SET image_data = NULL, image_mime = NULL, image_expires_at = NULL WHERE image_data IS NOT NULL AND image_expires_at IS NOT NULL AND image_expires_at <= CURDATE()'
+    'UPDATE products SET image_data = NULL, image_mime = NULL, image_expires_at = NULL WHERE image_data IS NOT NULL AND image_expires_at IS NOT NULL AND image_expires_at < CURDATE()'
   );
 }
 
@@ -278,7 +278,7 @@ router.get('/market/products/:productId/image', wrap(async (req, res) => {
   await ensureMarketTables(req.db);
   await cleanupExpiredMarketImages(req.db);
   const [rows] = await req.db.execute(
-    'SELECT image_data, image_mime FROM products WHERE product_id = ? AND active = TRUE AND image_data IS NOT NULL AND (image_expires_at IS NULL OR image_expires_at > CURDATE()) LIMIT 1',
+    'SELECT image_data, image_mime FROM products WHERE product_id = ? AND active = TRUE AND image_data IS NOT NULL AND (image_expires_at IS NULL OR image_expires_at >= CURDATE()) LIMIT 1',
     [req.params.productId]
   );
   if (!rows.length) return res.status(404).end();
