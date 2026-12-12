@@ -312,7 +312,7 @@ router.post('/products/:productId/image', (req, res, next) => {
   const merchantId = String(req.headers['x-merchant-id'] || '').trim();
   const expiresAt = String(req.headers['x-image-expires-at'] || '').trim();
   if (!merchantId) return res.status(400).json({ error: 'Merchant ID required.' });
-  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(expiresAt) || expiresAt <= new Date().toISOString().slice(0, 10)) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(expiresAt) || expiresAt <= new Date().toISOString().slice(0, 10)) {
     return res.status(400).json({ error: 'Choose an image expiry date after today.' });
   }
   if (!Buffer.isBuffer(req.body) || req.body.length < 12) return res.status(400).json({ error: 'Select a product image.' });
