@@ -1272,8 +1272,7 @@ router.get('/parents/:id/demo-access', async (req, res) => {
      FROM parent_student_relationships r
      JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
      JOIN schools sc ON sc.school_id = r.school_id
-     WHERE r.parent_account_id = ? AND r.status = 'active'
-       AND s.enrollment_status = 'Active'
+     WHERE r.parent_account_id = ?
      ORDER BY sc.school_name`,
     [accountId]
   );
@@ -1307,7 +1306,7 @@ router.post('/parents/:id/demo-access', async (req, res) => {
      FROM parent_student_relationships r
      JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
      WHERE r.parent_account_id = ? AND r.school_id = ?
-       AND r.status = 'active' AND s.enrollment_status = 'Active'
+       
      LIMIT 1`,
     [accountId, schoolId]
   );
