@@ -557,7 +557,8 @@ function renderDangerzone() {
     if (!rows.length) { list.innerHTML = '<div class="empty">No schools available.</div>'; return; }
     list.innerHTML = '<div class="table-wrap"><table><thead><tr><th>School</th><th>School ID</th><th>Region</th><th>Restricted action</th></tr></thead><tbody>' +
       rows.map(function(s) {
-        return '<tr><td><b>' + escapeHtml(s.school_name || '') + '</b></td><td style="font-family:monospace">' + escapeHtml(s.school_id || '') + '</td><td>' + escapeHtml(s.region || '—') + '</td><td><button class="btn-del" onclick="deleteSchool(' + JSON.stringify(String(s.school_id || '')) + ')">Permanently delete…</button></td></tr>';
+        var schoolId = String(s.school_id || '');
+        return '<tr><td><b>' + escapeHtml(s.school_name || '') + '</b></td><td style="font-family:monospace">' + escapeHtml(schoolId) + '</td><td>' + escapeHtml(s.region || '—') + '</td><td><button class="btn-del" data-school-id="' + escapeHtml(schoolId) + '" onclick="deleteSchool(this.getAttribute(\'data-school-id\'))">Permanently delete…</button></td></tr>';
       }).join('') + '</tbody></table></div>';
   }).catch(function(e) {
     document.getElementById('dangerzone-list').innerHTML = '<div class="msg error" style="display:block">' + escapeHtml(e.message) + '</div>';
