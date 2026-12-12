@@ -1083,9 +1083,8 @@ router.get('/parents', async (req, res) => {
      JOIN parent_profiles pp ON pp.parent_account_id = pa.parent_account_id
        AND pp.parent_phone = pa.canonical_parent_phone
      LEFT JOIN parent_student_relationships r
-       ON r.parent_account_id = pa.parent_account_id AND r.status = 'active'
+       ON r.parent_account_id = pa.parent_account_id
      LEFT JOIN students s ON s.student_id = r.student_id AND s.school_id = r.school_id
-       AND s.enrollment_status = 'Active'
      LEFT JOIN schools sc ON sc.school_id = s.school_id
      ${where}
      GROUP BY pa.parent_account_id, pa.full_name, pp.parent_phone, pp.full_name, pp.email
