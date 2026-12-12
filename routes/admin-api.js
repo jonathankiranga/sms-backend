@@ -339,7 +339,7 @@ router.get('/schools/:id/premium', async (req, res) => {
     const year = parseInt(req.query.year) || def.year;
     const [subs] = await req.db.execute(
       `SELECT ps.subscription_id, ps.parent_phone, ps.payment_model, ps.payment_status, ps.amount, ps.term, ps.year,
-              (SELECT COUNT(*) FROM student_parent_map m JOIN students s ON m.student_id = s.student_id AND s.school_id = ps.school_id AND s.enrollment_status = 'Active' WHERE m.parent_phone = ps.parent_phone) AS children
+              (SELECT COUNT(*) FROM student_parent_map m JOIN students s ON m.student_id = s.student_id AND s.school_id = ps.school_id WHERE m.parent_phone = ps.parent_phone) AS children
        FROM premium_subscriptions ps WHERE ps.school_id = ? AND ps.term = ? AND ps.year = ? ORDER BY ps.parent_phone`,
       [req.params.id, term, year]
     );
@@ -348,7 +348,7 @@ router.get('/schools/:id/premium', async (req, res) => {
       [req.params.id]
     );
     const [sc] = await req.db.execute(
-      "SELECT COUNT(*) AS total FROM students WHERE school_id = ? AND enrollment_status = 'Active'",
+      "SELECT COUNT(*) AS total FROM students WHERE school_id = ?",
       [req.params.id]
     );
     res.json({
@@ -410,7 +410,7 @@ router.post('/schools/:id/premium/pay', async (req, res) => {
     const [parents] = await req.db.execute(
       `SELECT spm.parent_phone, COUNT(s.student_id) AS child_count
        FROM student_parent_map spm
-       JOIN students s ON spm.student_id = s.student_id AND s.school_id = ? AND s.enrollment_status = 'Active'
+       JOIN students s ON spm.student_id = s.student_id AND s.school_id = ?
        LEFT JOIN parent_profiles pp ON spm.parent_phone = pp.parent_phone
        GROUP BY spm.parent_phone HAVING (pp.is_premium IS NULL OR pp.is_premium = 0)`,
       [req.params.id]
