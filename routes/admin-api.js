@@ -843,8 +843,10 @@ router.get('/schools/:id/details', async (req, res) => {
   const [teachers] = await req.db.execute(
     'SELECT teacher_id, full_name, phone, email, role FROM teachers WHERE school_id = ?', [id]);
 
+  // School student total: count every student registered to the school.
+  // enrollment_status must not hide linked/registered students from the school overview.
   const [studentCount] = await req.db.execute(
-    'SELECT COUNT(*) AS total FROM students WHERE school_id = ? AND enrollment_status = ?', [id, 'Active']);
+    'SELECT COUNT(*) AS total FROM students WHERE school_id = ?', [id]);
 
   // Per-term payment summary
   const terms = ['Term 1', 'Term 2', 'Term 3'];
