@@ -526,6 +526,23 @@ app.use('/api/ads', adRoutes);
 app.use('/api/assessments', assessmentRoutes);
 app.use('/api/schools', schoolRoutes);
 app.use('/api/merchants', merchantRoutes);
+
+// Remove expired School Market image bytes even when no one opens the catalogue.
+// The listing and its other product details are retained.
+async function cleanupExpiredMarketImages() {
+  try {
+    await pool.execute(
+      'UPDATE products SET image_data = NULL, image_mime = NULL, image_expires_at = NULL WHERE image_data IS NOT NULL AND image_expires_at IS NOT NULL AND image_expires_at <= CURDATE()'
+    );
+  } catch (error) {
+    // The products table is created lazily when the marketplace is first used.
+    if (!/doesn't exist|unknown column/i.test(error.message || '')) {
+      console.error('[MARKET IMAGE EXPIRY] Cleanup failed:', error.message);
+    }
+  }
+}
+setTimeout(cleanupExpiredMarketImages, 60 * 1000);
+setInterval(cleanupExpiredMarketImages, 60 * 60 * 1000);
 app.use('/api/fees', feeRoutes);
 
 // ─── ONE-TIME DEMO SEED ENDPOINT ─────────────────────────────────────────────
