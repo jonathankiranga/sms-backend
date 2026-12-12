@@ -2,6 +2,7 @@ const express = require('express');
 const crypto = require('crypto');
 const axios = require('axios');
 const router = express.Router();
+const { requireStaffSession } = require('../lib/staffAuth');
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 const STAFF_LOGIN_ROLES = ['teacher', 'head', 'bursar', 'school_admin'];
@@ -307,6 +308,63 @@ router.post('/auth/google/dev', wrap(async (req, res) => {
     session_id: sessionId,
     verified: true
   });
+}));
+
+// Teacher's own PNG signature. Identity is derived from the verified staff session.
+async function ensureTeacherSignaturesTable(db) {
+  await db.query(`CREATE TABLE IF NOT EXISTS teacher_signatures (
+    teacher_id CHAR(9) NOT NULL PRIMARY KEY,
+    school_id VARCHAR(40) NOT NULL,
+    signature_png MEDIUMBLOB NOT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    KEY idx_teacher_signatures_school (school_id),
+    CONSTRAINT fk_teacher_signatures_teacher FOREIGN KEY (teacher_id) REFERENCES teachers(teacher_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+}
+
+router.get('/signature', requireStaffSession, wrap(async (req, res) => {
+  if (req.staff.role !== 'teacher') return res.status(403).json({ error: 'Only teachers can manage a teacher signature.' });
+  await ensureTeacherSignaturesTable(req.db);
+  const [rows] = await req.db.execute(
+    'SELECT signature_png, updated_at FROM teacher_signatures WHERE teacher_id = ? AND school_id = ? LIMIT 1',
+    [req.staff.teacher_id, req.staff.school_id]
+  );
+  const row = rows[0];
+  res.json({
+    signature_data_url: row ? 'data:image/png;base64,' + Buffer.from(row.signature_png).toString('base64') : null,
+    updated_at: row ? row.updated_at : null
+  });
+}));
+
+router.post('/signature', requireStaffSession, (req, res, next) => {
+  const raw = express.raw({ type: 'application/octet-stream', limit: 512 * 1024 });
+  raw(req, res, error => error ? next(error) : next());
+}, wrap(async (req, res) => {
+  if (req.staff.role !== 'teacher') return res.status(403).json({ error: 'Only teachers can upload a teacher signature.' });
+  if (!Buffer.isBuffer(req.body) || req.body.length < 8) return res.status(400).json({ error: 'Select a PNG signature image.' });
+  if (req.body.length > 512 * 1024) return res.status(413).json({ error: 'Signature PNG must be 512 KB or smaller.' });
+  const fileName = String(req.headers['x-file-name'] || '').toLowerCase();
+  const mimeType = String(req.headers['x-file-type'] || '').toLowerCase();
+  const pngMagic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  const validPng = pngMagic.every((value, index) => req.body[index] === value);
+  if (!fileName.endsWith('.png') || mimeType !== 'image/png' || !validPng) {
+    return res.status(415).json({ error: 'Upload a valid PNG image only.' });
+  }
+  await ensureTeacherSignaturesTable(req.db);
+  await req.db.execute(
+    `INSERT INTO teacher_signatures (teacher_id, school_id, signature_png)
+     VALUES (?, ?, ?)
+     ON DUPLICATE KEY UPDATE school_id = VALUES(school_id), signature_png = VALUES(signature_png), updated_at = NOW()`,
+    [req.staff.teacher_id, req.staff.school_id, req.body]
+  );
+  res.json({ saved: true, message: 'Signature uploaded successfully.' });
+}));
+
+router.delete('/signature', requireStaffSession, wrap(async (req, res) => {
+  if (req.staff.role !== 'teacher') return res.status(403).json({ error: 'Only teachers can remove a teacher signature.' });
+  await ensureTeacherSignaturesTable(req.db);
+  await req.db.execute('DELETE FROM teacher_signatures WHERE teacher_id = ? AND school_id = ?', [req.staff.teacher_id, req.staff.school_id]);
+  res.json({ deleted: true });
 }));
 
 // Homework API is isolated in its own school-scoped router.
