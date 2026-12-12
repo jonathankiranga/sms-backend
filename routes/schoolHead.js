@@ -1600,11 +1600,18 @@ async function ensureAssignmentsTable(db) {
     assignment_id INT PRIMARY KEY AUTO_INCREMENT,
     teacher_id    CHAR(9) NOT NULL,
     class_id      INT     NOT NULL,
+    is_class_teacher TINYINT(1) NOT NULL DEFAULT 0,
     assigned_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uq_teacher_class (teacher_id, class_id),
+    KEY idx_class_teacher (class_id, is_class_teacher),
     FOREIGN KEY (teacher_id) REFERENCES teachers(teacher_id),
     FOREIGN KEY (class_id)  REFERENCES classes(class_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  const [columns] = await db.query("SHOW COLUMNS FROM teacher_class_assignments LIKE 'is_class_teacher'");
+  if (!columns.length) {
+    await db.query('ALTER TABLE teacher_class_assignments ADD COLUMN is_class_teacher TINYINT(1) NOT NULL DEFAULT 0');
+    await db.query('ALTER TABLE teacher_class_assignments ADD INDEX idx_class_teacher (class_id, is_class_teacher)');
+  }
 }
 
 // List all assignments for the school (head only)
@@ -1614,7 +1621,7 @@ router.get('/:schoolId/assignments', async (req, res) => {
   try {
     await ensureAssignmentsTable(req.db);
     const [rows] = await req.db.execute(
-      `SELECT a.assignment_id, a.teacher_id, a.class_id, t.full_name AS teacher_name, c.class_name, c.class_rank
+      `SELECT a.assignment_id, a.teacher_id, a.class_id, a.is_class_teacher, t.full_name AS teacher_name, c.class_name, c.class_rank
        FROM teacher_class_assignments a
        JOIN teachers t ON a.teacher_id = t.teacher_id
        JOIN classes c ON a.class_id = c.class_id
@@ -1632,7 +1639,13 @@ router.put('/:schoolId/assignments/:teacherId', async (req, res) => {
   if (!head) return;
   try {
     await ensureAssignmentsTable(req.db);
-    const ids = Array.isArray(req.body.class_ids) ? req.body.class_ids.map(Number).filter(Boolean) : [];
+    const ids = Array.isArray(req.body.class_ids) ? [...new Set(req.body.class_ids.map(Number).filter(Number.isInteger).filter(id => id > 0))] : [];
+    const classTeacherIds = Array.isArray(req.body.class_teacher_class_ids)
+      ? [...new Set(req.body.class_teacher_class_ids.map(Number).filter(Number.isInteger).filter(id => id > 0))]
+      : [];
+    if (classTeacherIds.some(id => !ids.includes(id))) {
+      return res.status(400).json({ error: 'A class teacher designation must belong to a class assigned to this teacher.' });
+    }
     // Teacher must belong to this school
     const [t] = await req.db.execute('SELECT teacher_id FROM teachers WHERE teacher_id = ? AND school_id = ?', [req.params.teacherId, req.params.schoolId]);
     if (t.length === 0) return res.status(404).json({ error: 'Teacher not found in this school' });
@@ -1647,9 +1660,27 @@ router.put('/:schoolId/assignments/:teacherId', async (req, res) => {
     const conn = await req.db.getConnection();
     try {
       await conn.beginTransaction();
+      // Remove this teacher's previous class assignments. Other teachers' assignments remain untouched.
       await conn.execute('DELETE FROM teacher_class_assignments WHERE teacher_id = ?', [req.params.teacherId]);
       for (const cid of ids) {
-        await conn.execute('INSERT IGNORE INTO teacher_class_assignments (teacher_id, class_id) VALUES (?, ?)', [req.params.teacherId, cid]);
+        await conn.execute(
+          'INSERT INTO teacher_class_assignments (teacher_id, class_id, is_class_teacher) VALUES (?, ?, 0)',
+          [req.params.teacherId, cid]
+        );
+      }
+      // Clear any previous designation for these classes, then assign the selected teacher.
+      // This enforces one designated class teacher per class across the school.
+      if (classTeacherIds.length) {
+        await conn.execute(
+          `UPDATE teacher_class_assignments SET is_class_teacher = 0
+           WHERE class_id IN (${classTeacherIds.map(() => '?').join(',')})`,
+          classTeacherIds
+        );
+        await conn.execute(
+          `UPDATE teacher_class_assignments SET is_class_teacher = 1
+           WHERE teacher_id = ? AND class_id IN (${classTeacherIds.map(() => '?').join(',')})`,
+          [req.params.teacherId, ...classTeacherIds]
+        );
       }
       await conn.commit();
     } catch (e) { await conn.rollback(); throw e; }
