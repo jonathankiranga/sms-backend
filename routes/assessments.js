@@ -499,7 +499,7 @@ router.get('/report/:student_id/:term', async (req, res) => {
 
   // Extended student profile for KNEC report card
   const [student] = await req.db.execute(
-    `SELECT s.student_id, s.full_name, c.class_name, c.class_id, s.school_id,
+    `SELECT s.student_id, s.full_name, c.class_name, c.class_id, c.level_name, s.school_id,
             s.gender, s.date_of_birth, s.admission_number, s.guardian_name, s.guardian_phone
      FROM students s JOIN classes c ON s.class_id = c.class_id WHERE s.student_id = ?`,
     [student_id]
@@ -656,9 +656,9 @@ router.get('/report/:student_id/:term', async (req, res) => {
      FROM sub_strands ss
      JOIN strands st ON ss.strand_id = st.strand_id
      JOIN learning_areas la ON st.area_id = la.area_id
-     WHERE la.school_id = ?
+     WHERE la.school_id = ? AND la.level_name = ?
      ORDER BY la.area_name, st.strand_name, ss.sub_strand_name`,
-    [schoolId]
+    [schoolId, student[0].level_name]
   );
 
   // All exam results for these sessions for this student
