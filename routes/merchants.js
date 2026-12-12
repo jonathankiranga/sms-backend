@@ -223,6 +223,8 @@ async function ensureMarketTables(db) {
     category VARCHAR(60) NOT NULL DEFAULT 'Other',
     price DECIMAL(10,2) NOT NULL DEFAULT 0,
     image_url TEXT NULL,
+    image_data MEDIUMBLOB NULL,
+    image_expires_at DATE NULL,
     target_school_id CHAR(9) NULL,
     active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -230,16 +232,30 @@ async function ensureMarketTables(db) {
     INDEX idx_products_category (category),
     INDEX idx_products_active (active)
   )`);
+  const [columns] = await db.execute(
+    "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'products'"
+  );
+  const columnNames = new Set(columns.map(row => row.COLUMN_NAME));
+  if (!columnNames.has('image_data')) await db.execute('ALTER TABLE products ADD COLUMN image_data MEDIUMBLOB NULL AFTER image_url');
+  if (!columnNames.has('image_expires_at')) await db.execute('ALTER TABLE products ADD COLUMN image_expires_at DATE NULL AFTER image_data');
   marketTablesReady = true;
+}
+
+async function cleanupExpiredMarketImages(db) {
+  await db.execute(
+    'UPDATE products SET image_data = NULL, image_expires_at = NULL WHERE image_data IS NOT NULL AND image_expires_at IS NOT NULL AND image_expires_at <= CURDATE()'
+  );
 }
 
 // GET /api/market/products?q=&category= â€” searchable catalog for parents
 router.get('/market/products', wrap(async (req, res) => {
   await ensureMarketTables(req.db);
+  await cleanupExpiredMarketImages(req.db);
   const q = String(req.query.q || '').trim();
   const category = String(req.query.category || '').trim();
-  let sql = `SELECT p.product_id, p.name, p.description, p.category, p.price, p.image_url,
-                    m.business_name, m.phone AS merchant_phone
+  let sql = `SELECT p.product_id, p.name, p.description, p.category, p.price,
+                    CASE WHEN p.image_data IS NOT NULL THEN CONCAT('/api/merchants/market/products/', p.product_id, '/image') ELSE p.image_url END AS image_url,
+                    p.image_expires_at, m.business_name, m.phone AS merchant_phone
              FROM products p JOIN merchants m ON p.merchant_id = m.merchant_id
              WHERE p.active = TRUE`;
   const params = [];
@@ -252,6 +268,21 @@ router.get('/market/products', wrap(async (req, res) => {
   sql += ' ORDER BY p.created_at DESC LIMIT 100';
   const [rows] = await req.db.execute(sql, params);
   res.json({ products: rows });
+}));
+
+
+// GET /api/merchants/market/products/:productId/image â€” active product image
+router.get('/market/products/:productId/image', wrap(async (req, res) => {
+  await ensureMarketTables(req.db);
+  await cleanupExpiredMarketImages(req.db);
+  const [rows] = await req.db.execute(
+    'SELECT image_data FROM products WHERE product_id = ? AND active = TRUE AND image_data IS NOT NULL AND (image_expires_at IS NULL OR image_expires_at > CURDATE()) LIMIT 1',
+    [req.params.productId]
+  );
+  if (!rows.length) return res.status(404).end();
+  res.setHeader('Content-Type', 'image/jpeg');
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.send(rows[0].image_data);
 }));
 
 // POST /api/merchants/products â€” merchant adds a listing
@@ -270,13 +301,42 @@ router.post('/products', wrap(async (req, res) => {
   res.json({ message: 'Product listed', product_id: pid });
 }));
 
+
+ // POST /api/merchants/products/:productId/image â€” upload a product image with mandatory expiry
+router.post('/products/:productId/image', (req, res, next) => {
+  express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '2mb' })(req, res, next);
+}, wrap(async (req, res) => {
+  await ensureMarketTables(req.db);
+  const merchantId = String(req.headers['x-merchant-id'] || '').trim();
+  const expiresAt = String(req.headers['x-image-expires-at'] || '').trim();
+  if (!merchantId) return res.status(400).json({ error: 'Merchant ID required.' });
+  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(expiresAt) || expiresAt <= new Date().toISOString().slice(0, 10)) {
+    return res.status(400).json({ error: 'Choose an image expiry date after today.' });
+  }
+  if (!Buffer.isBuffer(req.body) || req.body.length < 12) return res.status(400).json({ error: 'Select a product image.' });
+  const type = String(req.headers['content-type'] || '').toLowerCase();
+  const png = req.body.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
+  const jpeg = req.body[0] === 0xff && req.body[1] === 0xd8 && req.body[2] === 0xff;
+  const webp = req.body.subarray(0, 4).toString() === 'RIFF' && req.body.subarray(8, 12).toString() === 'WEBP';
+  if (!((type === 'image/png' && png) || (type === 'image/jpeg' && jpeg) || (type === 'image/webp' && webp))) {
+    return res.status(415).json({ error: 'Upload a valid JPG, PNG or WebP image.' });
+  }
+  const [updated] = await req.db.execute(
+    'UPDATE products SET image_data = ?, image_expires_at = ?, image_url = NULL WHERE product_id = ? AND merchant_id = ?',
+    [req.body, expiresAt, req.params.productId, merchantId]
+  );
+  if (!updated.affectedRows) return res.status(404).json({ error: 'Product listing not found for this merchant.' });
+  res.json({ saved: true, image_expires_at: expiresAt });
+}));
+
 // GET /api/merchants/products?merchant_id=X â€” merchant's own listings
 router.get('/products', wrap(async (req, res) => {
   await ensureMarketTables(req.db);
+  await cleanupExpiredMarketImages(req.db);
   const { merchant_id } = req.query;
   if (!merchant_id) return res.status(400).json({ error: 'merchant_id required' });
   const [rows] = await req.db.execute(
-    'SELECT product_id, name, description, category, price, active, created_at FROM products WHERE merchant_id = ? ORDER BY created_at DESC',
+    "SELECT product_id, name, description, category, price, active, created_at, image_expires_at, (image_data IS NOT NULL) AS has_image FROM products WHERE merchant_id = ? ORDER BY created_at DESC",
     [merchant_id]
   );
   res.json({ products: rows });
