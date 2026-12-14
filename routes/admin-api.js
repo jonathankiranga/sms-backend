@@ -1060,6 +1060,129 @@ router.delete('/sub-learning-areas/:id', async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// CBC curriculum strands and sub-strands.
+// These are the authoritative curriculum records consumed by teacher assessments and reports.
+router.post('/strands', async (req, res) => {
+  try {
+    const areaId = Number(req.body.area_id);
+    const strandName = String(req.body.strand_name || '').trim();
+    const term = String(req.body.term || 'Term 1').trim();
+    if (!Number.isSafeInteger(areaId) || areaId <= 0 || !strandName) {
+      return res.status(400).json({ error: 'area_id and strand_name are required.' });
+    }
+    if (!['Term 1', 'Term 2', 'Term 3'].includes(term)) {
+      return res.status(400).json({ error: 'term must be Term 1, Term 2 or Term 3.' });
+    }
+    const [areas] = await req.db.execute('SELECT area_id FROM learning_areas WHERE area_id = ? LIMIT 1', [areaId]);
+    if (!areas.length) return res.status(404).json({ error: 'Learning area not found.' });
+    const [existing] = await req.db.execute(
+      'SELECT strand_id FROM strands WHERE area_id = ? AND strand_name = ? AND term = ? LIMIT 1',
+      [areaId, strandName, term]
+    );
+    if (existing.length) return res.status(409).json({ error: 'This strand already exists for the selected term.' });
+    const [result] = await req.db.execute(
+      'INSERT INTO strands (area_id, strand_name, term) VALUES (?, ?, ?)',
+      [areaId, strandName, term]
+    );
+    return res.status(201).json({ strand_id: result.insertId, area_id: areaId, strand_name: strandName, term });
+  } catch (err) { return res.status(500).json({ error: err.message }); }
+});
+
+router.put('/strands/:id', async (req, res) => {
+  try {
+    const fields = [];
+    const params = [];
+    if (req.body.strand_name !== undefined) {
+      const name = String(req.body.strand_name || '').trim();
+      if (!name) return res.status(400).json({ error: 'strand_name cannot be empty.' });
+      fields.push('strand_name = ?'); params.push(name);
+    }
+    if (req.body.term !== undefined) {
+      const term = String(req.body.term || '').trim();
+      if (!['Term 1', 'Term 2', 'Term 3'].includes(term)) return res.status(400).json({ error: 'Invalid term.' });
+      fields.push('term = ?'); params.push(term);
+    }
+    if (!fields.length) return res.status(400).json({ error: 'No strand fields supplied.' });
+    params.push(req.params.id);
+    const [result] = await req.db.execute(`UPDATE strands SET ${fields.join(', ')} WHERE strand_id = ?`, params);
+    if (!result.affectedRows) return res.status(404).json({ error: 'Strand not found.' });
+    return res.json({ updated: true });
+  } catch (err) { return res.status(500).json({ error: err.message }); }
+});
+
+router.delete('/strands/:id', async (req, res) => {
+  const conn = await req.db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [used] = await conn.execute(
+      'SELECT COUNT(*) AS total FROM exam_results WHERE sub_strand_id IN (SELECT sub_strand_id FROM sub_strands WHERE strand_id = ?)',
+      [req.params.id]
+    );
+    if (Number(used[0]?.total || 0) > 0) {
+      await conn.rollback();
+      return res.status(409).json({ error: 'This strand has recorded exam results. It cannot be deleted.' });
+    }
+    await conn.execute('DELETE FROM sub_strands WHERE strand_id = ?', [req.params.id]);
+    const [result] = await conn.execute('DELETE FROM strands WHERE strand_id = ?', [req.params.id]);
+    await conn.commit();
+    if (!result.affectedRows) return res.status(404).json({ error: 'Strand not found.' });
+    return res.json({ deleted: true });
+  } catch (err) {
+    await conn.rollback();
+    return res.status(500).json({ error: err.message });
+  } finally { conn.release(); }
+});
+
+router.post('/sub-strands', async (req, res) => {
+  try {
+    const strandId = Number(req.body.strand_id);
+    const name = String(req.body.sub_strand_name || '').trim();
+    if (!Number.isSafeInteger(strandId) || strandId <= 0 || !name) {
+      return res.status(400).json({ error: 'strand_id and sub_strand_name are required.' });
+    }
+    const [strands] = await req.db.execute('SELECT strand_id FROM strands WHERE strand_id = ? LIMIT 1', [strandId]);
+    if (!strands.length) return res.status(404).json({ error: 'Strand not found.' });
+    const [existing] = await req.db.execute(
+      'SELECT sub_strand_id FROM sub_strands WHERE strand_id = ? AND sub_strand_name = ? LIMIT 1',
+      [strandId, name]
+    );
+    if (existing.length) return res.status(409).json({ error: 'This sub-strand already exists under the selected strand.' });
+    const [result] = await req.db.execute(
+      'INSERT INTO sub_strands (strand_id, sub_strand_name) VALUES (?, ?)',
+      [strandId, name]
+    );
+    return res.status(201).json({ sub_strand_id: result.insertId, strand_id: strandId, sub_strand_name: name });
+  } catch (err) { return res.status(500).json({ error: err.message }); }
+});
+
+router.put('/sub-strands/:id', async (req, res) => {
+  try {
+    const name = String(req.body.sub_strand_name || '').trim();
+    if (!name) return res.status(400).json({ error: 'sub_strand_name is required.' });
+    const [result] = await req.db.execute(
+      'UPDATE sub_strands SET sub_strand_name = ? WHERE sub_strand_id = ?',
+      [name, req.params.id]
+    );
+    if (!result.affectedRows) return res.status(404).json({ error: 'Sub-strand not found.' });
+    return res.json({ updated: true });
+  } catch (err) { return res.status(500).json({ error: err.message }); }
+});
+
+router.delete('/sub-strands/:id', async (req, res) => {
+  try {
+    const [used] = await req.db.execute(
+      'SELECT COUNT(*) AS total FROM exam_results WHERE sub_strand_id = ?',
+      [req.params.id]
+    );
+    if (Number(used[0]?.total || 0) > 0) {
+      return res.status(409).json({ error: 'This sub-strand has recorded exam results. It cannot be deleted.' });
+    }
+    const [result] = await req.db.execute('DELETE FROM sub_strands WHERE sub_strand_id = ?', [req.params.id]);
+    if (!result.affectedRows) return res.status(404).json({ error: 'Sub-strand not found.' });
+    return res.json({ deleted: true });
+  } catch (err) { return res.status(500).json({ error: err.message }); }
+});
+
 // PARENT CONTACTS
 // Parent email addresses are managed against the existing global parent identity.
 // An email entered by an administrator remains unverified until the parent completes OTP.
