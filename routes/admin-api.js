@@ -1016,6 +1016,14 @@ router.delete('/learning-areas/:id', async (req, res) => {
   const conn = await req.db.getConnection();
   try {
     await conn.beginTransaction();
+    const [recorded] = await conn.execute(
+      'SELECT COUNT(*) AS total FROM exam_results er JOIN sub_strands ss ON er.sub_strand_id = ss.sub_strand_id JOIN strands st ON ss.strand_id = st.strand_id WHERE st.area_id = ?',
+      [req.params.id]
+    );
+    if (Number(recorded[0]?.total || 0) > 0) {
+      await conn.rollback();
+      return res.status(409).json({ error: 'This learning area contains sub-strands with recorded exam results. Remove or archive it only after those results have been handled.' });
+    }
     await conn.execute('DELETE FROM sub_strands WHERE strand_id IN (SELECT strand_id FROM strands WHERE area_id = ?)', [req.params.id]);
     await conn.execute('DELETE FROM strands WHERE area_id = ?', [req.params.id]);
     await conn.execute('DELETE FROM sub_learning_areas WHERE area_id = ?', [req.params.id]);
