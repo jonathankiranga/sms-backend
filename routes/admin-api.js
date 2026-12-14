@@ -1011,12 +1011,24 @@ router.delete('/learning-areas/:id', async (req, res) => {
   try {
     await conn.beginTransaction();
     const [recorded] = await conn.execute(
-      'SELECT COUNT(*) AS total FROM exam_results er JOIN sub_strands ss ON er.sub_strand_id = ss.sub_strand_id JOIN strands st ON ss.strand_id = st.strand_id WHERE st.area_id = ?',
-      [req.params.id]
+      `SELECT COUNT(*) AS total FROM (
+         SELECT er.session_id
+         FROM exam_results er
+         JOIN sub_strands ss ON er.sub_strand_id = ss.sub_strand_id
+         JOIN strands st ON ss.strand_id = st.strand_id
+         WHERE st.area_id = ?
+         UNION ALL
+         SELECT a.assessment_id
+         FROM assessments a
+         JOIN sub_strands ss ON a.sub_strand_id = ss.sub_strand_id
+         JOIN strands st ON ss.strand_id = st.strand_id
+         WHERE st.area_id = ?
+       ) curriculum_usage`,
+      [req.params.id, req.params.id]
     );
     if (Number(recorded[0]?.total || 0) > 0) {
       await conn.rollback();
-      return res.status(409).json({ error: 'This learning area contains sub-strands with recorded exam results. Remove or archive it only after those results have been handled.' });
+      return res.status(409).json({ error: 'This learning area has been used in an exam or assessment. It cannot be deleted because doing so would damage academic records.' });
     }
     await conn.execute('DELETE FROM sub_strands WHERE strand_id IN (SELECT strand_id FROM strands WHERE area_id = ?)', [req.params.id]);
     await conn.execute('DELETE FROM strands WHERE area_id = ?', [req.params.id]);
@@ -1117,12 +1129,22 @@ router.delete('/strands/:id', async (req, res) => {
   try {
     await conn.beginTransaction();
     const [used] = await conn.execute(
-      'SELECT COUNT(*) AS total FROM exam_results WHERE sub_strand_id IN (SELECT sub_strand_id FROM sub_strands WHERE strand_id = ?)',
-      [req.params.id]
+      `SELECT COUNT(*) AS total FROM (
+         SELECT er.session_id
+         FROM exam_results er
+         JOIN sub_strands ss ON er.sub_strand_id = ss.sub_strand_id
+         WHERE ss.strand_id = ?
+         UNION ALL
+         SELECT a.assessment_id
+         FROM assessments a
+         JOIN sub_strands ss ON a.sub_strand_id = ss.sub_strand_id
+         WHERE ss.strand_id = ?
+       ) curriculum_usage`,
+      [req.params.id, req.params.id]
     );
     if (Number(used[0]?.total || 0) > 0) {
       await conn.rollback();
-      return res.status(409).json({ error: 'This strand has recorded exam results. It cannot be deleted.' });
+      return res.status(409).json({ error: 'This strand has been used in an exam or assessment. It cannot be deleted because doing so would damage academic records.' });
     }
     await conn.execute('DELETE FROM sub_strands WHERE strand_id = ?', [req.params.id]);
     const [result] = await conn.execute('DELETE FROM strands WHERE strand_id = ?', [req.params.id]);
@@ -1171,18 +1193,36 @@ router.put('/sub-strands/:id', async (req, res) => {
 });
 
 router.delete('/sub-strands/:id', async (req, res) => {
+  const conn = await req.db.getConnection();
   try {
-    const [used] = await req.db.execute(
-      'SELECT COUNT(*) AS total FROM exam_results WHERE sub_strand_id = ?',
-      [req.params.id]
+    await conn.beginTransaction();
+    const [used] = await conn.execute(
+      `SELECT COUNT(*) AS total FROM (
+         SELECT session_id AS record_id
+         FROM exam_results
+         WHERE sub_strand_id = ?
+         UNION ALL
+         SELECT assessment_id AS record_id
+         FROM assessments
+         WHERE sub_strand_id = ?
+       ) curriculum_usage`,
+      [req.params.id, req.params.id]
     );
     if (Number(used[0]?.total || 0) > 0) {
-      return res.status(409).json({ error: 'This sub-strand has recorded exam results. It cannot be deleted.' });
+      await conn.rollback();
+      return res.status(409).json({ error: 'This sub-strand has been used in an exam or assessment. It cannot be deleted because doing so would damage academic records.' });
     }
-    const [result] = await req.db.execute('DELETE FROM sub_strands WHERE sub_strand_id = ?', [req.params.id]);
-    if (!result.affectedRows) return res.status(404).json({ error: 'Sub-strand not found.' });
+    const [result] = await conn.execute('DELETE FROM sub_strands WHERE sub_strand_id = ?', [req.params.id]);
+    if (!result.affectedRows) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Sub-strand not found.' });
+    }
+    await conn.commit();
     return res.json({ deleted: true });
-  } catch (err) { return res.status(500).json({ error: err.message }); }
+  } catch (err) {
+    await conn.rollback();
+    return res.status(500).json({ error: err.message });
+  } finally { conn.release(); }
 });
 
 // PARENT CONTACTS
