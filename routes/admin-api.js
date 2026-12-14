@@ -820,11 +820,6 @@ router.get('/schools/:id/details', async (req, res) => {
   const [learningAreas] = await req.db.execute(
     'SELECT area_id, level_name, area_name FROM learning_areas WHERE school_id = ? ORDER BY level_name, area_name', [id]);
 
-  const [subLearningAreas] = await req.db.execute(
-    `SELECT sla.sub_area_id, sla.area_id, sla.sub_area_name, sla.display_order
-     FROM sub_learning_areas sla JOIN learning_areas la ON sla.area_id = la.area_id
-     WHERE la.school_id = ? ORDER BY sla.display_order, sla.sub_area_name`, [id]);
-
   const [strands] = await req.db.execute(
     `SELECT st.strand_id, st.area_id, la.area_name, st.strand_name, st.term
      FROM strands st JOIN learning_areas la ON st.area_id = la.area_id
@@ -920,7 +915,6 @@ router.get('/schools/:id/details', async (req, res) => {
     school: school[0],
     classes,
     learning_areas: learningAreas,
-    sub_learning_areas: subLearningAreas,
     strands,
     sub_strands: subStrands,
     fees,
