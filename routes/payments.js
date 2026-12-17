@@ -618,6 +618,9 @@ async function handleB2cResult(req, res) {
   const originatorId = result.OriginatorConversationID ? String(result.OriginatorConversationID) : null;
   const conversationId = result.ConversationID ? String(result.ConversationID) : null;
   const resultCode = Number(result.ResultCode);
+  if (!Number.isInteger(resultCode) || resultCode < 0) {
+    return res.status(200).json({ ResultCode: 1, ResultDesc: 'Invalid B2C result code' });
+  }
   const params = getB2cResultParameters(result);
   const receipt = params.TransactionReceipt ? String(params.TransactionReceipt) : (result.TransactionID ? String(result.TransactionID) : null);
   const db = req.db;
@@ -654,7 +657,7 @@ async function handleB2cResult(req, res) {
         "UPDATE wallet_withdrawals SET status = 'completed', mpesa_reference = COALESCE(?, mpesa_reference), completed_at = NOW(), failure_reason = NULL WHERE withdrawal_id = ? AND status = 'processing'",
         [receipt, withdrawal.withdrawal_id]
       );
-      await connection.execute(
+      await conn.execute(
         'UPDATE rep_wallets SET total_withdrawn = total_withdrawn + ? WHERE rep_id = ?',
         [withdrawal.amount, withdrawal.rep_id]
       );
