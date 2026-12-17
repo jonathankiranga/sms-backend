@@ -578,6 +578,128 @@ router.post('/:school_id/register', async (req, res) => {
   res.json({ ...result, mpesa_callback_key: callbackKey });
 });
 
+
+/**
+ * Public Safaricom B2C callbacks. These are deliberately separate from STK/C2B
+ * callbacks so outgoing commission payouts cannot be mistaken for incoming fees.
+ */
+async function ensureB2cWithdrawalTables(db) {
+  await db.execute(`CREATE TABLE IF NOT EXISTS sales_rep_withdrawal_lock (
+    lock_id TINYINT NOT NULL PRIMARY KEY,
+    withdrawal_id BIGINT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB`);
+  await db.execute(`CREATE TABLE IF NOT EXISTS sales_rep_b2c_requests (
+    withdrawal_id BIGINT NOT NULL PRIMARY KEY,
+    originator_conversation_id VARCHAR(100) NULL,
+    conversation_id VARCHAR(100) NULL,
+    mpesa_receipt VARCHAR(50) NULL,
+    callback_payload JSON NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_b2c_originator (originator_conversation_id),
+    UNIQUE KEY uq_b2c_conversation (conversation_id)
+  ) ENGINE=InnoDB`);
+  await db.execute('INSERT IGNORE INTO sales_rep_withdrawal_lock (lock_id, withdrawal_id) VALUES (1, NULL)');
+}
+
+function getB2cResultParameters(result) {
+  const list = result?.ResultParameters?.ResultParameter || [];
+  const values = {};
+  for (const item of list) if (item?.Key) values[item.Key] = item.Value;
+  return values;
+}
+
+async function handleB2cResult(req, res) {
+  const result = req.body?.Result;
+  if (!result || result.ResultCode === undefined) {
+    return res.status(200).json({ ResultCode: 1, ResultDesc: 'Invalid B2C result payload' });
+  }
+  const originatorId = result.OriginatorConversationID ? String(result.OriginatorConversationID) : null;
+  const conversationId = result.ConversationID ? String(result.ConversationID) : null;
+  const resultCode = Number(result.ResultCode);
+  const params = getB2cResultParameters(result);
+  const receipt = params.TransactionReceipt ? String(params.TransactionReceipt) : null;
+  const db = req.db;
+  const conn = await db.getConnection();
+  try {
+    await ensureB2cWithdrawalTables(conn);
+    await conn.beginTransaction();
+    const [matches] = await conn.execute(
+      `SELECT w.withdrawal_id, w.rep_id, w.amount, w.status
+       FROM sales_rep_b2c_requests b
+       JOIN wallet_withdrawals w ON w.withdrawal_id = b.withdrawal_id
+       WHERE (? IS NOT NULL AND b.conversation_id = ?)
+          OR (? IS NOT NULL AND b.originator_conversation_id = ?)
+       LIMIT 1 FOR UPDATE`,
+      [conversationId, conversationId, originatorId, originatorId]
+    );
+    if (!matches.length) {
+      await conn.rollback();
+      console.error('[B2C CALLBACK] No withdrawal matches conversation', conversationId, originatorId);
+      return res.status(200).json({ ResultCode: 0, ResultDesc: 'Callback received; withdrawal correlation pending investigation' });
+    }
+    const withdrawal = matches[0];
+    await conn.execute(
+      'UPDATE sales_rep_b2c_requests SET mpesa_receipt = COALESCE(?, mpesa_receipt), callback_payload = ? WHERE withdrawal_id = ?',
+      [receipt, JSON.stringify(req.body), withdrawal.withdrawal_id]
+    );
+    if (withdrawal.status !== 'processing') {
+      await conn.commit();
+      return res.status(200).json({ ResultCode: 0, ResultDesc: 'Duplicate B2C result acknowledged' });
+    }
+
+    if (resultCode === 0) {
+      await conn.execute(
+        "UPDATE wallet_withdrawals SET status = 'completed', mpesa_reference = COALESCE(?, mpesa_reference), completed_at = NOW(), failure_reason = NULL WHERE withdrawal_id = ? AND status = 'processing'",
+        [receipt, withdrawal.withdrawal_id]
+      );
+    } else {
+      const [[wallet]] = await conn.execute(
+        'SELECT balance FROM rep_wallets WHERE rep_id = ? FOR UPDATE', [withdrawal.rep_id]
+      );
+      const restoredBalance = Number(wallet?.balance || 0) + Number(withdrawal.amount);
+      await conn.execute(
+        'UPDATE rep_wallets SET balance = ?, total_withdrawn = GREATEST(0, total_withdrawn - ?) WHERE rep_id = ?',
+        [restoredBalance, withdrawal.amount, withdrawal.rep_id]
+      );
+      await conn.execute(
+        "INSERT INTO wallet_transactions (rep_id, txn_type, amount, balance_after, description, reference_id, reference_type) VALUES (?, 'credit', ?, ?, ?, ?, 'withdrawal_reversal')",
+        [withdrawal.rep_id, withdrawal.amount, restoredBalance,
+          `Safaricom B2C failed: ${String(result.ResultDesc || 'Payment failed').slice(0, 200)}`,
+          String(withdrawal.withdrawal_id)]
+      );
+      await conn.execute(
+        "UPDATE wallet_withdrawals SET status = 'failed', failure_reason = ? WHERE withdrawal_id = ? AND status = 'processing'",
+        [String(result.ResultDesc || 'Safaricom B2C payment failed').slice(0, 500), withdrawal.withdrawal_id]
+      );
+    }
+    await conn.execute(
+      'UPDATE sales_rep_withdrawal_lock SET withdrawal_id = NULL WHERE lock_id = 1 AND withdrawal_id = ?',
+      [withdrawal.withdrawal_id]
+    );
+    await conn.commit();
+    console.log(`[B2C CALLBACK] Withdrawal ${withdrawal.withdrawal_id}: ${resultCode === 0 ? 'completed' : 'failed'}`);
+    return res.status(200).json({ ResultCode: 0, ResultDesc: 'B2C result processed' });
+  } catch (err) {
+    await conn.rollback();
+    console.error('[B2C CALLBACK ERROR]', err.message);
+    return res.status(200).json({ ResultCode: 1, ResultDesc: 'Callback processing failed; Safaricom may retry' });
+  } finally {
+    conn.release();
+  }
+}
+
+async function handleB2cTimeout(req, res) {
+  // A queue timeout is not proof that funds were not sent. Keep funds and the
+  // global lock reserved until the definitive ResultURL callback/reconciliation.
+  console.error('[B2C QUEUE TIMEOUT]', JSON.stringify(req.body || {}).slice(0, 2000));
+  return res.status(200).json({ ResultCode: 0, ResultDesc: 'Timeout received; withdrawal retained for reconciliation' });
+}
+
+router.post('/b2c/result', handleB2cResult);
+router.post('/b2c/timeout', handleB2cTimeout);
+
 module.exports = router;
 router.ensureSchoolCallbackKey = ensureSchoolCallbackKey;
 router.handleStkCallback = handleStkCallback;
