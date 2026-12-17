@@ -2684,8 +2684,8 @@ router.put('/wallet-withdrawals/:withdrawalId/approve', async (req, res) => {
     }
     const balanceAfter = Number(wallet.balance) - amount;
     await conn.execute(
-      'UPDATE rep_wallets SET balance = ?, total_withdrawn = total_withdrawn + ? WHERE rep_id = ?',
-      [balanceAfter, amount, repId]
+      'UPDATE rep_wallets SET balance = ? WHERE rep_id = ?',
+      [balanceAfter, repId]
     );
     await conn.execute(
       "INSERT INTO wallet_transactions (rep_id, txn_type, amount, balance_after, description, reference_id, reference_type) VALUES (?, 'debit', ?, ?, ?, ?, 'withdrawal')",
@@ -2724,8 +2724,8 @@ router.put('/wallet-withdrawals/:withdrawalId/approve', async (req, res) => {
         const [[w]] = await conn.execute('SELECT balance FROM rep_wallets WHERE rep_id = ? FOR UPDATE', [repId]);
         const restored = Number(w.balance) + amount;
         await conn.execute(
-          'UPDATE rep_wallets SET balance = ?, total_withdrawn = GREATEST(0, total_withdrawn - ?) WHERE rep_id = ?',
-          [restored, amount, repId]
+          'UPDATE rep_wallets SET balance = ? WHERE rep_id = ?',
+          [restored, repId]
         );
         await conn.execute(
           "INSERT INTO wallet_transactions (rep_id, txn_type, amount, balance_after, description, reference_id, reference_type) VALUES (?, 'credit', ?, ?, ?, ?, 'withdrawal_reversal')",
