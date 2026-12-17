@@ -2420,7 +2420,7 @@ router.put('/commission/payments/:paymentId/reject', async (req, res) => {
 
     await req.db.execute(
       `UPDATE commission_payments
-         SET payment_status = 'rejected', approved_by = ?, approved_at = NOW(), rejection_reason = ?
+         SET payment_status = 'failed', approved_by = ?, approved_at = NOW(), rejection_reason = ?
        WHERE payment_id = ?`,
       [rejected_by || 'admin', rejection_reason || null, paymentId]
     );
@@ -2605,7 +2605,7 @@ router.get('/wallet-withdrawals/pending', async (req, res) => {
               w.amount, w.mpesa_phone, w.status, w.requested_at
        FROM wallet_withdrawals w
        JOIN sales_reps sr ON sr.rep_id = w.rep_id
-       WHERE w.status = 'pending_approval'
+       WHERE w.status = 'pending'
        ORDER BY w.requested_at ASC`
     );
     res.json({ withdrawals: rows });
@@ -2660,7 +2660,7 @@ router.put('/wallet-withdrawals/:withdrawalId/approve', async (req, res) => {
       await conn.rollback();
       return res.status(404).json({ error: 'Withdrawal request not found' });
     }
-    if (rows[0].status !== 'pending_approval') {
+    if (rows[0].status !== 'pending') {
       await conn.rollback();
       return res.status(409).json({ error: `Withdrawal is already ${rows[0].status}` });
     }
@@ -2774,7 +2774,7 @@ router.put('/wallet-withdrawals/:withdrawalId/reject', async (req, res) => {
   }
   try {
     const [result] = await req.db.execute(
-      "UPDATE wallet_withdrawals SET status = 'rejected', failure_reason = ? WHERE withdrawal_id = ? AND status = 'pending_approval'",
+      "UPDATE wallet_withdrawals SET status = 'failed', failure_reason = ? WHERE withdrawal_id = ? AND status = 'pending'",
       [reason, withdrawalId]
     );
     if (!result.affectedRows) return res.status(409).json({ error: 'Withdrawal is not pending approval or does not exist' });
