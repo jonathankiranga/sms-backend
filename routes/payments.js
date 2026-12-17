@@ -637,7 +637,7 @@ async function handleB2cResult(req, res) {
     if (!matches.length) {
       await conn.rollback();
       console.error('[B2C CALLBACK] No withdrawal matches conversation', conversationId, originatorId);
-      return res.status(200).json({ ResultCode: 0, ResultDesc: 'Callback received; withdrawal correlation pending investigation' });
+      return res.status(503).json({ ResultCode: 1, ResultDesc: 'Withdrawal correlation is not ready; retry callback' });
     }
     const withdrawal = matches[0];
     await conn.execute(
