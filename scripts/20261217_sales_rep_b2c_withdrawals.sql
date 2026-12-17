@@ -27,5 +27,3 @@ CREATE TABLE IF NOT EXISTS sales_rep_withdrawal_settings (
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-INSERT IGNORE INTO sales_rep_withdrawal_settings
-  (settings_id, min_direct_amount, max_direct_amount) VALUES (1, 100.00, 150000.00);
