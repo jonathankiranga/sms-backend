@@ -454,8 +454,8 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
   if (!Number.isInteger(withdrawAmount)) return res.status(400).json({ error: 'M-Pesa B2C withdrawals must be whole Kenya shillings.' });
   const mpesa = require('../services/mpesa');
   try { mpesa.validateB2cConfig(); } catch (configError) { return res.status(503).json({ error: configError.message }); }
-  const targetPhone = String(mpesa_phone || phone || '').replace(/[\\s+-]/g, '').replace(/^0/, '254');
-  if (!/^254[17]\\d{8}$/.test(targetPhone)) {
+  const targetPhone = String(mpesa_phone || phone || '').replace(/[\s+-]/g, '').replace(/^0/, '254');
+  if (!/^254[17]\d{8}$/.test(targetPhone)) {
     return res.status(400).json({ error: 'Enter a valid Kenyan M-Pesa phone number (07..., 01... or 254...)' });
   }
 
