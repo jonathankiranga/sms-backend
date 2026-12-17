@@ -441,24 +441,68 @@ router.get('/wallet', requireSalesRepAuth, async (req, res) => {
   }
 });
 
-// POST /api/sales-rep/wallet/withdraw  — request M-Pesa withdrawal
-// Body: { amount, mpesa_phone }
+// POST /api/sales-rep/wallet/withdraw
+// Direct payouts are sent from the platform to the representative using Daraja B2C.
 router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
   const { rep_id, phone } = req.salesRep;
-  const { amount, mpesa_phone } = req.body;
-
-  if (!amount || isNaN(amount) || Number(amount) <= 0) {
+  const { amount, mpesa_phone } = req.body || {};
+  const parsedAmount = Number(amount);
+  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
     return res.status(400).json({ error: 'Valid amount required' });
   }
-  const withdrawAmount = Math.round(Number(amount) * 100) / 100;
-  const targetPhone = mpesa_phone || phone;
-  if (!targetPhone) return res.status(400).json({ error: 'M-Pesa phone number required' });
+  const withdrawAmount = Math.round(parsedAmount * 100) / 100;
+  const targetPhone = String(mpesa_phone || phone || '').replace(/[\\s+-]/g, '').replace(/^0/, '254');
+  if (!/^254[17]\\d{8}$/.test(targetPhone)) {
+    return res.status(400).json({ error: 'Enter a valid Kenyan M-Pesa phone number (07..., 01... or 254...)' });
+  }
+
+  const minimum = Number(process.env.MPESA_B2C_MIN_DIRECT_AMOUNT || 100);
+  const maximum = Number(process.env.MPESA_B2C_MAX_DIRECT_AMOUNT || 150000);
+  if (withdrawAmount < minimum || withdrawAmount > maximum) {
+    return res.status(400).json({ error: `Direct withdrawals must be between KSh ${minimum.toLocaleString()} and KSh ${maximum.toLocaleString()}.` });
+  }
 
   const conn = await req.db.getConnection();
+  let withdrawalId = null;
+  let committed = false;
   try {
-    await conn.beginTransaction();
+    // This database-backed singleton lock works across all app instances and reps.
+    await conn.execute(`CREATE TABLE IF NOT EXISTS sales_rep_withdrawal_lock (
+      lock_id TINYINT NOT NULL PRIMARY KEY,
+      withdrawal_id BIGINT NULL,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB`);
+    await conn.execute(`CREATE TABLE IF NOT EXISTS sales_rep_b2c_requests (
+      withdrawal_id BIGINT NOT NULL PRIMARY KEY,
+      originator_conversation_id VARCHAR(100) NULL,
+      conversation_id VARCHAR(100) NULL,
+      mpesa_receipt VARCHAR(50) NULL,
+      callback_payload JSON NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_b2c_originator (originator_conversation_id),
+      UNIQUE KEY uq_b2c_conversation (conversation_id)
+    ) ENGINE=InnoDB`);
+    await conn.execute('INSERT IGNORE INTO sales_rep_withdrawal_lock (lock_id, withdrawal_id) VALUES (1, NULL)');
 
-    // Ensure wallet exists and lock the row
+    await conn.beginTransaction();
+    const [[globalLock]] = await conn.execute(
+      'SELECT withdrawal_id FROM sales_rep_withdrawal_lock WHERE lock_id = 1 FOR UPDATE'
+    );
+    if (globalLock?.withdrawal_id) {
+      await conn.rollback();
+      return res.status(409).json({
+        error: 'Another sales representative withdrawal is being processed. Please try again shortly.',
+        active_withdrawal: Number(globalLock.withdrawal_id)
+      });
+    }
+
+    // A successful direct payout is the only event that starts the seven-day window.
+    const [recent] = await conn.execute(
+      "SELECT withdrawal_id, completed_at FROM wallet_withdrawals WHERE rep_id = ? AND status = 'completed' AND completed_at >= DATE_SUB(NOW(), INTERVAL 7 DAY) ORDER BY completed_at DESC LIMIT 1",
+      [rep_id]
+    );
+
     await conn.execute(
       'INSERT IGNORE INTO rep_wallets (rep_id, balance, total_credited, total_withdrawn) VALUES (?, 0, 0, 0)',
       [rep_id]
@@ -475,87 +519,117 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       });
     }
 
-    // Create withdrawal record
-    const [wResult] = await conn.execute(
-      "INSERT INTO wallet_withdrawals (rep_id, amount, status, mpesa_phone) VALUES (?, ?, 'processing', ?)",
-      [rep_id, withdrawAmount, targetPhone]
-    );
-    const withdrawalId = wResult.insertId;
+    // A second request inside seven days is queued for admin approval, not auto-paid.
+    if (recent.length) {
+      const [pending] = await conn.execute(
+        "INSERT INTO wallet_withdrawals (rep_id, amount, status, mpesa_phone) VALUES (?, ?, 'pending_approval', ?)",
+        [rep_id, withdrawAmount, targetPhone]
+      );
+      await conn.commit();
+      return res.status(202).json({
+        withdrawal_id: pending.insertId,
+        amount: withdrawAmount,
+        status: 'pending_approval',
+        message: 'Your last successful direct withdrawal was within seven days. This request has been submitted for admin approval.'
+      });
+    }
 
-    // Deduct from wallet immediately (holds the funds while processing)
+    const [created] = await conn.execute(
+      "INSERT INTO wallet_withdrawals (rep_id, amount, status, mpesa_phone, mpesa_reference) VALUES (?, ?, 'processing', ?, ?)",
+      [rep_id, withdrawAmount, targetPhone, `WDR-${Date.now()}-${rep_id}`]
+    );
+    withdrawalId = created.insertId;
     const newBalance = currentBalance - withdrawAmount;
     await conn.execute(
       'UPDATE rep_wallets SET balance = ?, total_withdrawn = total_withdrawn + ? WHERE rep_id = ?',
       [newBalance, withdrawAmount, rep_id]
     );
-
-    // Record wallet transaction
     await conn.execute(
       "INSERT INTO wallet_transactions (rep_id, txn_type, amount, balance_after, description, reference_id, reference_type) VALUES (?, 'debit', ?, ?, ?, ?, 'withdrawal')",
-      [rep_id, withdrawAmount, newBalance, `Withdrawal via M-Pesa to ${targetPhone}`, String(withdrawalId)]
+      [rep_id, withdrawAmount, newBalance, `B2C withdrawal to ${targetPhone}`, String(withdrawalId)]
     );
-
+    await conn.execute(
+      'UPDATE sales_rep_withdrawal_lock SET withdrawal_id = ? WHERE lock_id = 1',
+      [withdrawalId]
+    );
     await conn.commit();
+    committed = true;
 
-    // Trigger M-Pesa STK push (non-blocking after commit)
+    // The funds and global lock remain held until Safaricom returns the final Result callback.
+    const mpesa = require('../services/mpesa');
+    let result;
     try {
-      const mpesa = require('../services/mpesa');
-      // Use a school's mpesa credentials — find any school assigned to this rep
-      const [schoolRows] = await req.db.execute(
-        'SELECT school_id FROM schools WHERE sales_rep_id = ? AND mpesa_callback_key IS NOT NULL LIMIT 1',
-        [rep_id]
+      result = await mpesa.b2cPayment(targetPhone, withdrawAmount, `WDR-${withdrawalId}`);
+    } catch (networkError) {
+      // A transport timeout is ambiguous: Safaricom may have accepted the request.
+      // Never refund or release the lock until a definitive result is received/reconciled.
+      console.error('[B2C WITHDRAWAL AMBIGUOUS]', withdrawalId, networkError.message);
+      return res.status(202).json({
+        withdrawal_id: withdrawalId,
+        amount: withdrawAmount,
+        balance_after: newBalance,
+        mpesa_phone: targetPhone,
+        status: 'processing',
+        message: 'M-Pesa is processing the request. The wallet remains reserved until Safaricom confirms the outcome.'
+      });
+    }
+
+    if (String(result?.ResponseCode) !== '0' || !result?.ConversationID || !result?.OriginatorConversationID) {
+      const reason = String(result?.ResponseDescription || result?.errorMessage || 'M-Pesa rejected the B2C request').slice(0, 500);
+      await conn.beginTransaction();
+      const [[lockedWithdrawal]] = await conn.execute(
+        "SELECT status FROM wallet_withdrawals WHERE withdrawal_id = ? FOR UPDATE", [withdrawalId]
       );
-      let stkResult = null;
-      if (schoolRows.length > 0) {
-        const schoolId = schoolRows[0].school_id;
-        const [keyRows] = await req.db.execute('SELECT mpesa_callback_key FROM schools WHERE school_id = ?', [schoolId]);
-        const callbackKey = keyRows[0]?.mpesa_callback_key;
-        const reference = `WDR-${withdrawalId}`;
-        stkResult = await mpesa.stkPush(targetPhone, withdrawAmount, reference, 'Commission withdrawal', { callbackKey });
-        if (stkResult?.CheckoutRequestID) {
-          await req.db.execute(
-            'UPDATE wallet_withdrawals SET checkout_request_id = ?, mpesa_reference = ? WHERE withdrawal_id = ?',
-            [stkResult.CheckoutRequestID, reference, withdrawalId]
-          );
-        }
-      } else {
-        // No school with M-Pesa credentials — mark as completed (manual payout)
-        await req.db.execute(
-          "UPDATE wallet_withdrawals SET status = 'completed', completed_at = NOW() WHERE withdrawal_id = ?",
+      if (lockedWithdrawal?.status === 'processing') {
+        const [[currentWallet]] = await conn.execute(
+          'SELECT balance FROM rep_wallets WHERE rep_id = ? FOR UPDATE', [rep_id]
+        );
+        const restored = Number(currentWallet.balance) + withdrawAmount;
+        await conn.execute(
+          'UPDATE rep_wallets SET balance = ?, total_withdrawn = GREATEST(0, total_withdrawn - ?) WHERE rep_id = ?',
+          [restored, withdrawAmount, rep_id]
+        );
+        await conn.execute(
+          "INSERT INTO wallet_transactions (rep_id, txn_type, amount, balance_after, description, reference_id, reference_type) VALUES (?, 'credit', ?, ?, ?, ?, 'withdrawal_reversal')",
+          [rep_id, withdrawAmount, restored, `Reversal of failed B2C withdrawal #${withdrawalId}`, String(withdrawalId)]
+        );
+        await conn.execute(
+          "UPDATE wallet_withdrawals SET status = 'failed', failure_reason = ? WHERE withdrawal_id = ?",
+          [reason, withdrawalId]
+        );
+        await conn.execute(
+          'UPDATE sales_rep_withdrawal_lock SET withdrawal_id = NULL WHERE lock_id = 1 AND withdrawal_id = ?',
           [withdrawalId]
         );
       }
-    } catch (mpesaErr) {
-      // M-Pesa failed — reverse the deduction
-      console.error('[WALLET WITHDRAW MPESA]', mpesaErr.message);
-      await req.db.execute(
-        'UPDATE rep_wallets SET balance = balance + ?, total_withdrawn = total_withdrawn - ? WHERE rep_id = ?',
-        [withdrawAmount, withdrawAmount, rep_id]
-      );
-      await req.db.execute(
-        "UPDATE wallet_withdrawals SET status = 'failed', failure_reason = ? WHERE withdrawal_id = ?",
-        [mpesaErr.message, withdrawalId]
-      );
-      // Remove the debit transaction
-      await req.db.execute(
-        "DELETE FROM wallet_transactions WHERE reference_id = ? AND reference_type = 'withdrawal'",
-        [String(withdrawalId)]
-      );
-      return res.status(502).json({ error: 'M-Pesa STK push failed: ' + mpesaErr.message });
+      await conn.commit();
+      return res.status(502).json({ error: 'M-Pesa rejected the B2C payout', detail: reason, withdrawal_id: withdrawalId });
     }
 
-    res.json({
+    await req.db.execute(
+      'INSERT INTO sales_rep_b2c_requests (withdrawal_id, originator_conversation_id, conversation_id) VALUES (?, ?, ?)',
+      [withdrawalId, result.OriginatorConversationID, result.ConversationID]
+    );
+    await req.db.execute(
+      'UPDATE wallet_withdrawals SET mpesa_reference = ? WHERE withdrawal_id = ?',
+      [result.ConversationID, withdrawalId]
+    );
+
+    return res.status(202).json({
       withdrawal_id: withdrawalId,
-      amount:        withdrawAmount,
+      amount: withdrawAmount,
       balance_after: newBalance,
-      mpesa_phone:   targetPhone,
-      status:        'processing',
-      message:       `KSh ${withdrawAmount.toLocaleString()} withdrawal initiated. Check your phone for M-Pesa prompt.`
+      mpesa_phone: targetPhone,
+      status: 'processing',
+      conversation_id: result.ConversationID,
+      message: `KSh ${withdrawAmount.toLocaleString()} payout submitted to M-Pesa. The wallet will update when Safaricom confirms payment.`
     });
   } catch (err) {
-    await conn.rollback();
-    console.error('[WALLET WITHDRAW]', err.message);
-    res.status(500).json({ error: err.message });
+    if (!committed) {
+      try { await conn.rollback(); } catch (_) {}
+    }
+    console.error('[WALLET B2C WITHDRAW]', err.message);
+    return res.status(500).json({ error: 'Unable to process withdrawal request' });
   } finally {
     conn.release();
   }
