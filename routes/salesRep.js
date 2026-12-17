@@ -451,6 +451,9 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
     return res.status(400).json({ error: 'Valid amount required' });
   }
   const withdrawAmount = Math.round(parsedAmount * 100) / 100;
+  if (!Number.isInteger(withdrawAmount)) return res.status(400).json({ error: 'M-Pesa B2C withdrawals must be whole Kenya shillings.' });
+  const mpesa = require('../services/mpesa');
+  try { mpesa.validateB2cConfig(); } catch (configError) { return res.status(503).json({ error: configError.message }); }
   const targetPhone = String(mpesa_phone || phone || '').replace(/[\\s+-]/g, '').replace(/^0/, '254');
   if (!/^254[17]\\d{8}$/.test(targetPhone)) {
     return res.status(400).json({ error: 'Enter a valid Kenyan M-Pesa phone number (07..., 01... or 254...)' });
@@ -556,22 +559,55 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
     committed = true;
 
     // The funds and global lock remain held until Safaricom returns the final Result callback.
-    const mpesa = require('../services/mpesa');
     let result;
     try {
       result = await mpesa.b2cPayment(targetPhone, withdrawAmount, `WDR-${withdrawalId}`);
-    } catch (networkError) {
-      // A transport timeout is ambiguous: Safaricom may have accepted the request.
-      // Never refund or release the lock until a definitive result is received/reconciled.
-      console.error('[B2C WITHDRAWAL AMBIGUOUS]', withdrawalId, networkError.message);
-      return res.status(202).json({
-        withdrawal_id: withdrawalId,
-        amount: withdrawAmount,
-        balance_after: newBalance,
-        mpesa_phone: targetPhone,
-        status: 'processing',
-        message: 'M-Pesa is processing the request. The wallet remains reserved until Safaricom confirms the outcome.'
-      });
+    } catch (requestError) {
+      if (requestError.mpesaResponse) {
+        result = requestError.mpesaResponse;
+      } else if (requestError.ambiguous) {
+        // The request may have reached Safaricom; reserve funds and the global lock.
+        console.error('[B2C WITHDRAWAL AMBIGUOUS]', withdrawalId, requestError.message);
+        return res.status(202).json({
+          withdrawal_id: withdrawalId,
+          amount: withdrawAmount,
+          balance_after: newBalance,
+          mpesa_phone: targetPhone,
+          status: 'processing',
+          message: 'M-Pesa is processing the request. Funds remain reserved until Safaricom confirms the outcome.'
+        });
+      } else {
+        // OAuth/configuration failures occur before a B2C payment request is submitted.
+        const reason = String(requestError.message || 'Unable to submit B2C request').slice(0, 500);
+        await conn.beginTransaction();
+        const [[lockedWithdrawal]] = await conn.execute(
+          "SELECT status FROM wallet_withdrawals WHERE withdrawal_id = ? FOR UPDATE", [withdrawalId]
+        );
+        if (lockedWithdrawal?.status === 'processing') {
+          const [[currentWallet]] = await conn.execute(
+            'SELECT balance FROM rep_wallets WHERE rep_id = ? FOR UPDATE', [rep_id]
+          );
+          const restored = Number(currentWallet.balance) + withdrawAmount;
+          await conn.execute(
+            'UPDATE rep_wallets SET balance = ?, total_withdrawn = GREATEST(0, total_withdrawn - ?) WHERE rep_id = ?',
+            [restored, withdrawAmount, rep_id]
+          );
+          await conn.execute(
+            "INSERT INTO wallet_transactions (rep_id, txn_type, amount, balance_after, description, reference_id, reference_type) VALUES (?, 'credit', ?, ?, ?, ?, 'withdrawal_reversal')",
+            [rep_id, withdrawAmount, restored, `Reversal of unsubmitted B2C withdrawal #${withdrawalId}`, String(withdrawalId)]
+          );
+          await conn.execute(
+            "UPDATE wallet_withdrawals SET status = 'failed', failure_reason = ? WHERE withdrawal_id = ?",
+            [reason, withdrawalId]
+          );
+          await conn.execute(
+            'UPDATE sales_rep_withdrawal_lock SET withdrawal_id = NULL WHERE lock_id = 1 AND withdrawal_id = ?',
+            [withdrawalId]
+          );
+        }
+        await conn.commit();
+        return res.status(502).json({ error: 'Unable to submit M-Pesa B2C payout', detail: reason, withdrawal_id: withdrawalId });
+      }
     }
 
     if (String(result?.ResponseCode) !== '0' || !result?.ConversationID || !result?.OriginatorConversationID) {
