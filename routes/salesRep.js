@@ -459,16 +459,30 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
     return res.status(400).json({ error: 'Enter a valid Kenyan M-Pesa phone number (07..., 01... or 254...)' });
   }
 
-  const minimum = Number(process.env.MPESA_B2C_MIN_DIRECT_AMOUNT || 100);
-  const maximum = Number(process.env.MPESA_B2C_MAX_DIRECT_AMOUNT || 150000);
-  if (withdrawAmount < minimum || withdrawAmount > maximum) {
-    return res.status(400).json({ error: `Direct withdrawals must be between KSh ${minimum.toLocaleString()} and KSh ${maximum.toLocaleString()}.` });
-  }
-
   const conn = await req.db.getConnection();
   let withdrawalId = null;
   let committed = false;
   try {
+    // Limits are database-backed so an administrator can change them without deployment.
+    await conn.execute(`CREATE TABLE IF NOT EXISTS sales_rep_withdrawal_settings (
+      settings_id TINYINT NOT NULL PRIMARY KEY,
+      min_direct_amount DECIMAL(10,2) NOT NULL DEFAULT 100.00,
+      max_direct_amount DECIMAL(10,2) NOT NULL DEFAULT 150000.00,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB`);
+    await conn.execute(
+      'INSERT IGNORE INTO sales_rep_withdrawal_settings (settings_id, min_direct_amount, max_direct_amount) VALUES (1, ?, ?)',
+      [Number(process.env.MPESA_B2C_MIN_DIRECT_AMOUNT || 100), Number(process.env.MPESA_B2C_MAX_DIRECT_AMOUNT || 150000)]
+    );
+    const [[limits]] = await conn.execute(
+      'SELECT min_direct_amount, max_direct_amount FROM sales_rep_withdrawal_settings WHERE settings_id = 1'
+    );
+    const minimum = Number(limits.min_direct_amount);
+    const maximum = Number(limits.max_direct_amount);
+    if (withdrawAmount < minimum || withdrawAmount > maximum) {
+      return res.status(400).json({ error: `Direct withdrawals must be between KSh ${minimum.toLocaleString()} and KSh ${maximum.toLocaleString()}.` });
+    }
+
     // This database-backed singleton lock works across all app instances and reps.
     await conn.execute(`CREATE TABLE IF NOT EXISTS sales_rep_withdrawal_lock (
       lock_id TINYINT NOT NULL PRIMARY KEY,
