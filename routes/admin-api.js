@@ -2778,7 +2778,7 @@ router.put('/wallet-withdrawals/:withdrawalId/reject', async (req, res) => {
       [reason, withdrawalId]
     );
     if (!result.affectedRows) return res.status(409).json({ error: 'Withdrawal is not pending approval or does not exist' });
-    res.json({ withdrawal_id: withdrawalId, status: 'rejected' });
+    res.json({ withdrawal_id: withdrawalId, status: 'failed', message: 'Withdrawal request rejected.' });
   } catch (err) {
     console.error('[ADMIN WITHDRAWAL REJECT]', err.message);
     res.status(500).json({ error: 'Unable to reject withdrawal' });
