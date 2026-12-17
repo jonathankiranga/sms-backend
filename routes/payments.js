@@ -654,14 +654,18 @@ async function handleB2cResult(req, res) {
         "UPDATE wallet_withdrawals SET status = 'completed', mpesa_reference = COALESCE(?, mpesa_reference), completed_at = NOW(), failure_reason = NULL WHERE withdrawal_id = ? AND status = 'processing'",
         [receipt, withdrawal.withdrawal_id]
       );
+      await connection.execute(
+        'UPDATE rep_wallets SET total_withdrawn = total_withdrawn + ? WHERE rep_id = ?',
+        [withdrawal.amount, withdrawal.rep_id]
+      );
     } else {
       const [[wallet]] = await conn.execute(
         'SELECT balance FROM rep_wallets WHERE rep_id = ? FOR UPDATE', [withdrawal.rep_id]
       );
       const restoredBalance = Number(wallet?.balance || 0) + Number(withdrawal.amount);
       await conn.execute(
-        'UPDATE rep_wallets SET balance = ?, total_withdrawn = GREATEST(0, total_withdrawn - ?) WHERE rep_id = ?',
-        [restoredBalance, withdrawal.amount, withdrawal.rep_id]
+        'UPDATE rep_wallets SET balance = ? WHERE rep_id = ?',
+        [restoredBalance, withdrawal.rep_id]
       );
       await conn.execute(
         "INSERT INTO wallet_transactions (rep_id, txn_type, amount, balance_after, description, reference_id, reference_type) VALUES (?, 'credit', ?, ?, ?, ?, 'withdrawal_reversal')",
