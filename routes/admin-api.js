@@ -2666,8 +2666,8 @@ router.put('/wallet-withdrawals/:withdrawalId/approve', async (req, res) => {
     }
     repId = rows[0].rep_id;
     amount = Number(rows[0].amount);
-    phone = String(rows[0].mpesa_phone || '').replace(/\\D/g, '');
-    if (!/^254[17]\\d{8}$/.test(phone) || !Number.isInteger(amount) || amount <= 0) {
+    phone = String(rows[0].mpesa_phone || '').replace(/\D/g, '');
+    if (!/^254[17]\d{8}$/.test(phone) || !Number.isInteger(amount) || amount <= 0) {
       await conn.rollback();
       return res.status(422).json({ error: 'The saved withdrawal amount or M-Pesa number is invalid.' });
     }
