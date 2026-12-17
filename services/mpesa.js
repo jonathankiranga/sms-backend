@@ -231,6 +231,78 @@ async function registerC2BUrls(validationUrl, confirmationUrl, credentials = nul
   }
 }
 
-module.exports = { getAccessToken, getPublicBaseUrl, stkPush, stkPushQuery, registerC2BUrls };
+
+/**
+ * Daraja B2C: platform pays the sales representative.
+ * SecurityCredential must be the encrypted initiator password generated with
+ * Safaricom's production certificate (or sandbox certificate for sandbox).
+ */
+async function b2cPayment(phone, amount, occasion) {
+  const consumerKey = process.env.MPESA_CONSUMER_KEY;
+  const consumerSecret = process.env.MPESA_CONSUMER_SECRET;
+  const initiatorName = process.env.MPESA_B2C_INITIATOR_NAME;
+  const securityCredential = process.env.MPESA_B2C_SECURITY_CREDENTIAL;
+  const shortcode = process.env.MPESA_B2C_SHORTCODE;
+  const resultUrl = process.env.MPESA_B2C_RESULT_URL;
+  const timeoutUrl = process.env.MPESA_B2C_TIMEOUT_URL;
+  const env = process.env.MPESA_ENV || 'sandbox';
+
+  if (process.env.NODE_ENV === 'production' && env !== 'production') {
+    throw new Error('[MPESA B2C] MPESA_ENV must be production when NODE_ENV=production');
+  }
+  if (!['sandbox', 'production'].includes(env)) throw new Error('[MPESA B2C] MPESA_ENV must be sandbox or production');
+  const missing = [
+    !consumerKey && 'MPESA_CONSUMER_KEY',
+    !consumerSecret && 'MPESA_CONSUMER_SECRET',
+    !initiatorName && 'MPESA_B2C_INITIATOR_NAME',
+    !securityCredential && 'MPESA_B2C_SECURITY_CREDENTIAL',
+    !shortcode && 'MPESA_B2C_SHORTCODE',
+    !resultUrl && 'MPESA_B2C_RESULT_URL',
+    !timeoutUrl && 'MPESA_B2C_TIMEOUT_URL'
+  ].filter(Boolean);
+  if (missing.length) throw new Error('[MPESA B2C] Missing configuration: ' + missing.join(', '));
+  for (const callback of [resultUrl, timeoutUrl]) {
+    const parsed = new URL(callback);
+    if (parsed.protocol !== 'https:') throw new Error('[MPESA B2C] Callback URLs must use HTTPS');
+  }
+
+  const cleanPhone = String(phone).replace(/\\D/g, '').replace(/^0/, '254').replace(/^\\+/, '');
+  if (!/^254[17]\\d{8}$/.test(cleanPhone)) throw new Error('[MPESA B2C] Invalid Kenyan recipient phone number');
+  if (!Number.isFinite(Number(amount)) || Number(amount) <= 0 || !Number.isInteger(Number(amount))) {
+    throw new Error('[MPESA B2C] Amount must be a positive whole number of Kenya shillings');
+  }
+
+  const token = await getAccessToken(consumerKey, consumerSecret, env);
+  const response = await fetch(`${getBaseUrl(env)}/mpesa/b2c/v3/paymentrequest`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(20000),
+    body: JSON.stringify({
+      OriginatorConversationID: `WDR-${String(occasion).replace(/[^A-Za-z0-9-]/g, '').slice(0, 40)}-${Date.now()}`,
+      InitiatorName: initiatorName,
+      SecurityCredential: securityCredential,
+      CommandID: 'BusinessPayment',
+      Amount: Math.round(Number(amount)),
+      PartyA: shortcode,
+      PartyB: cleanPhone,
+      Remarks: 'Sales representative commission withdrawal',
+      QueueTimeOutURL: timeoutUrl,
+      ResultURL: resultUrl,
+      Occasion: String(occasion).slice(0, 20)
+    })
+  });
+  const body = await response.text();
+  let data;
+  try { data = JSON.parse(body); }
+  catch (_) { throw new Error(`[MPESA B2C] Invalid response (${response.status}): ${body.slice(0, 300)}`); }
+  if (!response.ok) {
+    const error = new Error(data?.errorMessage || data?.ResponseDescription || `[MPESA B2C] HTTP ${response.status}`);
+    error.mpesaResponse = data;
+    throw error;
+  }
+  return data;
+}
+
+module.exports = { getAccessToken, getPublicBaseUrl, stkPush, stkPushQuery, registerC2BUrls, b2cPayment };
 
 
