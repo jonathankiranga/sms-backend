@@ -271,8 +271,8 @@ async function b2cPayment(phone, amount, occasion) {
   const timeoutUrl = process.env.MPESA_B2C_TIMEOUT_URL;
   const env = process.env.MPESA_ENV || 'sandbox';
 
-  const cleanPhone = String(phone).replace(/\\D/g, '').replace(/^0/, '254').replace(/^\\+/, '');
-  if (!/^254[17]\\d{8}$/.test(cleanPhone)) throw new Error('[MPESA B2C] Invalid Kenyan recipient phone number');
+  const cleanPhone = String(phone).replace(/\D/g, '').replace(/^0/, '254').replace(/^\+/, '');
+  if (!/^254[17]\d{8}$/.test(cleanPhone)) throw new Error('[MPESA B2C] Invalid Kenyan recipient phone number');
   if (!Number.isFinite(Number(amount)) || Number(amount) <= 0 || !Number.isInteger(Number(amount))) {
     throw new Error('[MPESA B2C] Amount must be a positive whole number of Kenya shillings');
   }
