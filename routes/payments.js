@@ -619,7 +619,7 @@ async function handleB2cResult(req, res) {
   const conversationId = result.ConversationID ? String(result.ConversationID) : null;
   const resultCode = Number(result.ResultCode);
   const params = getB2cResultParameters(result);
-  const receipt = params.TransactionReceipt ? String(params.TransactionReceipt) : null;
+  const receipt = params.TransactionReceipt ? String(params.TransactionReceipt) : (result.TransactionID ? String(result.TransactionID) : null);
   const db = req.db;
   const conn = await db.getConnection();
   try {
@@ -691,8 +691,10 @@ async function handleB2cResult(req, res) {
 }
 
 async function handleB2cTimeout(req, res) {
-  // A queue timeout is not proof that funds were not sent. Keep funds and the
-  // global lock reserved until the definitive ResultURL callback/reconciliation.
+  // Some Safaricom timeout notifications include the normal Result envelope.
+  // Process it through the same idempotent settlement path when available.
+  if (req.body?.Result?.ResultCode !== undefined) return handleB2cResult(req, res);
+  // Otherwise a queue timeout alone is ambiguous; retain funds and the lock.
   console.error('[B2C QUEUE TIMEOUT]', JSON.stringify(req.body || {}).slice(0, 2000));
   return res.status(200).json({ ResultCode: 0, ResultDesc: 'Timeout received; withdrawal retained for reconciliation' });
 }
