@@ -525,14 +525,14 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
     // A second request inside seven days is queued for admin approval, not auto-paid.
     if (recent.length) {
       const [pending] = await conn.execute(
-        "INSERT INTO wallet_withdrawals (rep_id, amount, status, mpesa_phone) VALUES (?, ?, 'pending_approval', ?)",
+        "INSERT INTO wallet_withdrawals (rep_id, amount, status, mpesa_phone) VALUES (?, ?, 'pending', ?)",
         [rep_id, withdrawAmount, targetPhone]
       );
       await conn.commit();
       return res.status(202).json({
         withdrawal_id: pending.insertId,
         amount: withdrawAmount,
-        status: 'pending_approval',
+        status: 'pending',
         message: 'Your last successful direct withdrawal was within seven days. This request has been submitted for admin approval.'
       });
     }
