@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 function getPublicBaseUrl() {
   const configured = String(process.env.BASE_URL || '').trim();
   if (!configured) {
@@ -285,6 +286,7 @@ async function b2cPayment(phone, amount, occasion) {
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     signal: AbortSignal.timeout(20000),
     body: JSON.stringify({
+      OriginatorConversationID: `W${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`,
       InitiatorName: initiatorName,
       SecurityCredential: securityCredential,
       CommandID: 'BusinessPayment',
@@ -294,7 +296,7 @@ async function b2cPayment(phone, amount, occasion) {
       Remarks: 'Sales representative commission withdrawal',
       QueueTimeOutURL: timeoutUrl,
       ResultURL: resultUrl,
-      Occasion: String(occasion).slice(0, 20)
+      Occassion: String(occasion).slice(0, 20)
     })
     });
   } catch (error) {
