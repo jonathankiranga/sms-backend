@@ -2648,6 +2648,38 @@ router.put('/wallet-withdrawal-settings', async (req, res) => {
 });
 
 /* ── Sales representative withdrawal approvals ────────────────────────────── */
+// GET /admin/api/wallet-withdrawals — current global lock and recent payout ledger
+router.get('/wallet-withdrawals', async (req, res) => {
+  try {
+    await req.db.execute(`CREATE TABLE IF NOT EXISTS sales_rep_withdrawal_lock (
+      lock_id TINYINT NOT NULL PRIMARY KEY,
+      withdrawal_id BIGINT NULL,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB`);
+    await req.db.execute('INSERT IGNORE INTO sales_rep_withdrawal_lock (lock_id, withdrawal_id) VALUES (1, NULL)');
+    const [[lock]] = await req.db.execute(
+      `SELECT l.withdrawal_id, l.updated_at, w.rep_id, sr.full_name, w.amount,
+              w.mpesa_phone, w.status, w.mpesa_reference, w.requested_at
+       FROM sales_rep_withdrawal_lock l
+       LEFT JOIN wallet_withdrawals w ON w.withdrawal_id = l.withdrawal_id
+       LEFT JOIN sales_reps sr ON sr.rep_id = w.rep_id
+       WHERE l.lock_id = 1`
+    );
+    const [rows] = await req.db.execute(
+      `SELECT w.withdrawal_id, w.rep_id, sr.full_name, sr.phone AS rep_phone,
+              w.amount, w.mpesa_phone, w.status, w.mpesa_reference,
+              w.requested_at, w.completed_at, w.failure_reason
+       FROM wallet_withdrawals w
+       JOIN sales_reps sr ON sr.rep_id = w.rep_id
+       ORDER BY w.requested_at DESC LIMIT 200`
+    );
+    res.json({ active_withdrawal: lock?.withdrawal_id ? lock : null, withdrawals: rows });
+  } catch (err) {
+    console.error('[ADMIN WITHDRAWALS GET]', err.message);
+    res.status(500).json({ error: 'Unable to load withdrawal ledger' });
+  }
+});
+
 // GET /admin/api/wallet-withdrawals/pending
 router.get('/wallet-withdrawals/pending', async (req, res) => {
   try {
