@@ -2595,5 +2595,195 @@ router.get('/wallets/:repId', async (req, res) => {
   }
 });
 
+
+/* ── Sales representative withdrawal approvals ────────────────────────────── */
+// GET /admin/api/wallet-withdrawals/pending
+router.get('/wallet-withdrawals/pending', async (req, res) => {
+  try {
+    const [rows] = await req.db.execute(
+      `SELECT w.withdrawal_id, w.rep_id, sr.full_name, sr.phone AS rep_phone,
+              w.amount, w.mpesa_phone, w.status, w.requested_at
+       FROM wallet_withdrawals w
+       JOIN sales_reps sr ON sr.rep_id = w.rep_id
+       WHERE w.status = 'pending_approval'
+       ORDER BY w.requested_at ASC`
+    );
+    res.json({ withdrawals: rows });
+  } catch (err) {
+    console.error('[ADMIN WITHDRAWALS PENDING]', err.message);
+    res.status(500).json({ error: 'Unable to load pending withdrawals' });
+  }
+});
+
+// PUT /admin/api/wallet-withdrawals/:withdrawalId/approve
+// Approval submits the existing request through the same platform B2C account.
+router.put('/wallet-withdrawals/:withdrawalId/approve', async (req, res) => {
+  const withdrawalId = Number(req.params.withdrawalId);
+  if (!Number.isSafeInteger(withdrawalId) || withdrawalId <= 0) {
+    return res.status(400).json({ error: 'Invalid withdrawal ID' });
+  }
+  const conn = await req.db.getConnection();
+  let repId, amount, phone, committed = false;
+  try {
+    const mpesa = require('../services/mpesa');
+    mpesa.validateB2cConfig();
+    await conn.execute(`CREATE TABLE IF NOT EXISTS sales_rep_withdrawal_lock (
+      lock_id TINYINT NOT NULL PRIMARY KEY,
+      withdrawal_id BIGINT NULL,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB`);
+    await conn.execute(`CREATE TABLE IF NOT EXISTS sales_rep_b2c_requests (
+      withdrawal_id BIGINT NOT NULL PRIMARY KEY,
+      originator_conversation_id VARCHAR(100) NULL,
+      conversation_id VARCHAR(100) NULL,
+      mpesa_receipt VARCHAR(50) NULL,
+      callback_payload JSON NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_b2c_originator (originator_conversation_id),
+      UNIQUE KEY uq_b2c_conversation (conversation_id)
+    ) ENGINE=InnoDB`);
+    await conn.execute('INSERT IGNORE INTO sales_rep_withdrawal_lock (lock_id, withdrawal_id) VALUES (1, NULL)');
+    await conn.beginTransaction();
+    const [[globalLock]] = await conn.execute(
+      'SELECT withdrawal_id FROM sales_rep_withdrawal_lock WHERE lock_id = 1 FOR UPDATE'
+    );
+    if (globalLock?.withdrawal_id) {
+      await conn.rollback();
+      return res.status(409).json({ error: 'Another B2C withdrawal is currently processing.' });
+    }
+    const [rows] = await conn.execute(
+      "SELECT withdrawal_id, rep_id, amount, mpesa_phone, status FROM wallet_withdrawals WHERE withdrawal_id = ? FOR UPDATE",
+      [withdrawalId]
+    );
+    if (!rows.length) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Withdrawal request not found' });
+    }
+    if (rows[0].status !== 'pending_approval') {
+      await conn.rollback();
+      return res.status(409).json({ error: `Withdrawal is already ${rows[0].status}` });
+    }
+    repId = rows[0].rep_id;
+    amount = Number(rows[0].amount);
+    phone = String(rows[0].mpesa_phone || '').replace(/\\D/g, '');
+    if (!/^254[17]\\d{8}$/.test(phone) || !Number.isInteger(amount) || amount <= 0) {
+      await conn.rollback();
+      return res.status(422).json({ error: 'The saved withdrawal amount or M-Pesa number is invalid.' });
+    }
+    await conn.execute(
+      'INSERT IGNORE INTO rep_wallets (rep_id, balance, total_credited, total_withdrawn) VALUES (?, 0, 0, 0)',
+      [repId]
+    );
+    const [[wallet]] = await conn.execute(
+      'SELECT balance FROM rep_wallets WHERE rep_id = ? FOR UPDATE', [repId]
+    );
+    if (Number(wallet.balance) < amount) {
+      await conn.rollback();
+      return res.status(409).json({ error: 'The representative no longer has sufficient wallet balance.' });
+    }
+    const balanceAfter = Number(wallet.balance) - amount;
+    await conn.execute(
+      'UPDATE rep_wallets SET balance = ?, total_withdrawn = total_withdrawn + ? WHERE rep_id = ?',
+      [balanceAfter, amount, repId]
+    );
+    await conn.execute(
+      "INSERT INTO wallet_transactions (rep_id, txn_type, amount, balance_after, description, reference_id, reference_type) VALUES (?, 'debit', ?, ?, ?, ?, 'withdrawal')",
+      [repId, amount, balanceAfter, `Admin-approved B2C withdrawal to ${phone}`, String(withdrawalId)]
+    );
+    await conn.execute(
+      "UPDATE wallet_withdrawals SET status = 'processing', failure_reason = NULL WHERE withdrawal_id = ?",
+      [withdrawalId]
+    );
+    await conn.execute(
+      'UPDATE sales_rep_withdrawal_lock SET withdrawal_id = ? WHERE lock_id = 1', [withdrawalId]
+    );
+    await conn.commit();
+    committed = true;
+
+    let result;
+    try {
+      result = await mpesa.b2cPayment(phone, amount, `WDR-${withdrawalId}`);
+    } catch (error) {
+      if (error.mpesaResponse) result = error.mpesaResponse;
+      else if (error.ambiguous) {
+        return res.status(202).json({
+          withdrawal_id: withdrawalId, status: 'processing',
+          message: 'Safaricom response is pending. Funds and the global withdrawal lock remain reserved.'
+        });
+      } else {
+        result = { ResponseCode: '1', ResponseDescription: error.message };
+      }
+    }
+
+    if (String(result?.ResponseCode) !== '0' || !result?.ConversationID || !result?.OriginatorConversationID) {
+      const reason = String(result?.ResponseDescription || result?.errorMessage || 'Safaricom rejected the payout').slice(0, 500);
+      await conn.beginTransaction();
+      const [[current]] = await conn.execute('SELECT status FROM wallet_withdrawals WHERE withdrawal_id = ? FOR UPDATE', [withdrawalId]);
+      if (current?.status === 'processing') {
+        const [[w]] = await conn.execute('SELECT balance FROM rep_wallets WHERE rep_id = ? FOR UPDATE', [repId]);
+        const restored = Number(w.balance) + amount;
+        await conn.execute(
+          'UPDATE rep_wallets SET balance = ?, total_withdrawn = GREATEST(0, total_withdrawn - ?) WHERE rep_id = ?',
+          [restored, amount, repId]
+        );
+        await conn.execute(
+          "INSERT INTO wallet_transactions (rep_id, txn_type, amount, balance_after, description, reference_id, reference_type) VALUES (?, 'credit', ?, ?, ?, ?, 'withdrawal_reversal')",
+          [repId, amount, restored, `Reversal of failed approved withdrawal #${withdrawalId}`, String(withdrawalId)]
+        );
+        await conn.execute(
+          "UPDATE wallet_withdrawals SET status = 'failed', failure_reason = ? WHERE withdrawal_id = ?",
+          [reason, withdrawalId]
+        );
+        await conn.execute(
+          'UPDATE sales_rep_withdrawal_lock SET withdrawal_id = NULL WHERE lock_id = 1 AND withdrawal_id = ?',
+          [withdrawalId]
+        );
+      }
+      await conn.commit();
+      return res.status(502).json({ error: 'Safaricom rejected the payout', detail: reason });
+    }
+    await req.db.execute(
+      'INSERT INTO sales_rep_b2c_requests (withdrawal_id, originator_conversation_id, conversation_id) VALUES (?, ?, ?)',
+      [withdrawalId, result.OriginatorConversationID, result.ConversationID]
+    );
+    await req.db.execute(
+      'UPDATE wallet_withdrawals SET mpesa_reference = ? WHERE withdrawal_id = ?',
+      [result.ConversationID, withdrawalId]
+    );
+    return res.status(202).json({
+      withdrawal_id: withdrawalId, status: 'processing',
+      conversation_id: result.ConversationID,
+      message: 'Approved and submitted to Safaricom B2C. Final status will be set by the callback.'
+    });
+  } catch (err) {
+    if (!committed) { try { await conn.rollback(); } catch (_) {} }
+    console.error('[ADMIN WITHDRAWAL APPROVE]', err.message);
+    return res.status(500).json({ error: 'Unable to approve and submit withdrawal' });
+  } finally {
+    conn.release();
+  }
+});
+
+// PUT /admin/api/wallet-withdrawals/:withdrawalId/reject
+router.put('/wallet-withdrawals/:withdrawalId/reject', async (req, res) => {
+  const withdrawalId = Number(req.params.withdrawalId);
+  const reason = String(req.body?.reason || 'Rejected by administrator').slice(0, 500);
+  if (!Number.isSafeInteger(withdrawalId) || withdrawalId <= 0) {
+    return res.status(400).json({ error: 'Invalid withdrawal ID' });
+  }
+  try {
+    const [result] = await req.db.execute(
+      "UPDATE wallet_withdrawals SET status = 'rejected', failure_reason = ? WHERE withdrawal_id = ? AND status = 'pending_approval'",
+      [reason, withdrawalId]
+    );
+    if (!result.affectedRows) return res.status(409).json({ error: 'Withdrawal is not pending approval or does not exist' });
+    res.json({ withdrawal_id: withdrawalId, status: 'rejected' });
+  } catch (err) {
+    console.error('[ADMIN WITHDRAWAL REJECT]', err.message);
+    res.status(500).json({ error: 'Unable to reject withdrawal' });
+  }
+});
+
 module.exports = router;
 
