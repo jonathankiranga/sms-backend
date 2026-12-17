@@ -2743,14 +2743,16 @@ router.put('/wallet-withdrawals/:withdrawalId/approve', async (req, res) => {
       await conn.commit();
       return res.status(502).json({ error: 'Safaricom rejected the payout', detail: reason });
     }
-    await req.db.execute(
+    await conn.beginTransaction();
+    await conn.execute(
       'INSERT INTO sales_rep_b2c_requests (withdrawal_id, originator_conversation_id, conversation_id) VALUES (?, ?, ?)',
       [withdrawalId, result.OriginatorConversationID, result.ConversationID]
     );
-    await req.db.execute(
+    await conn.execute(
       'UPDATE wallet_withdrawals SET mpesa_reference = ? WHERE withdrawal_id = ?',
       [result.ConversationID, withdrawalId]
     );
+    await conn.commit();
     return res.status(202).json({
       withdrawal_id: withdrawalId, status: 'processing',
       conversation_id: result.ConversationID,
