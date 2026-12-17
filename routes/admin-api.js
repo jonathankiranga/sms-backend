@@ -2596,6 +2596,57 @@ router.get('/wallets/:repId', async (req, res) => {
 });
 
 
+
+/* ── Sales representative withdrawal settings ─────────────────────────────── */
+// GET /admin/api/wallet-withdrawal-settings
+router.get('/wallet-withdrawal-settings', async (req, res) => {
+  try {
+    await req.db.execute(`CREATE TABLE IF NOT EXISTS sales_rep_withdrawal_settings (
+      settings_id TINYINT NOT NULL PRIMARY KEY,
+      min_direct_amount DECIMAL(10,2) NOT NULL DEFAULT 100.00,
+      max_direct_amount DECIMAL(10,2) NOT NULL DEFAULT 150000.00,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB`);
+    await req.db.execute(
+      'INSERT IGNORE INTO sales_rep_withdrawal_settings (settings_id, min_direct_amount, max_direct_amount) VALUES (1, ?, ?)',
+      [Number(process.env.MPESA_B2C_MIN_DIRECT_AMOUNT || 100), Number(process.env.MPESA_B2C_MAX_DIRECT_AMOUNT || 150000)]
+    );
+    const [[settings]] = await req.db.execute(
+      'SELECT min_direct_amount, max_direct_amount, updated_at FROM sales_rep_withdrawal_settings WHERE settings_id = 1'
+    );
+    res.json(settings);
+  } catch (err) {
+    console.error('[ADMIN WITHDRAWAL SETTINGS GET]', err.message);
+    res.status(500).json({ error: 'Unable to load withdrawal settings' });
+  }
+});
+
+// PUT /admin/api/wallet-withdrawal-settings
+router.put('/wallet-withdrawal-settings', async (req, res) => {
+  const minimum = Number(req.body?.min_direct_amount);
+  const maximum = Number(req.body?.max_direct_amount);
+  if (!Number.isFinite(minimum) || !Number.isFinite(maximum) || minimum <= 0 ||
+      maximum < minimum || !Number.isInteger(minimum) || !Number.isInteger(maximum)) {
+    return res.status(400).json({ error: 'Minimum and maximum must be positive whole KSh amounts, with maximum not below minimum.' });
+  }
+  try {
+    await req.db.execute(`CREATE TABLE IF NOT EXISTS sales_rep_withdrawal_settings (
+      settings_id TINYINT NOT NULL PRIMARY KEY,
+      min_direct_amount DECIMAL(10,2) NOT NULL DEFAULT 100.00,
+      max_direct_amount DECIMAL(10,2) NOT NULL DEFAULT 150000.00,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB`);
+    await req.db.execute(
+      'INSERT INTO sales_rep_withdrawal_settings (settings_id, min_direct_amount, max_direct_amount) VALUES (1, ?, ?) ON DUPLICATE KEY UPDATE min_direct_amount = VALUES(min_direct_amount), max_direct_amount = VALUES(max_direct_amount)',
+      [minimum, maximum]
+    );
+    res.json({ updated: true, min_direct_amount: minimum, max_direct_amount: maximum });
+  } catch (err) {
+    console.error('[ADMIN WITHDRAWAL SETTINGS PUT]', err.message);
+    res.status(500).json({ error: 'Unable to save withdrawal settings' });
+  }
+});
+
 /* ── Sales representative withdrawal approvals ────────────────────────────── */
 // GET /admin/api/wallet-withdrawals/pending
 router.get('/wallet-withdrawals/pending', async (req, res) => {
