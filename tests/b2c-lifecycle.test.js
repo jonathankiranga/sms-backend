@@ -221,6 +221,34 @@ test('B2C queue timeout is durably recorded and retains reserved funds pending f
   assert.equal(fake.state.events[0].withdrawal_id, 41);
 });
 
+test('malformed B2C result payload is durably marked invalid', async () => {
+  const fake = fakeB2cDb();
+  const res = response();
+
+  await paymentsRouter.handleB2cResult({ body: { Result: { ConversationID: 'AG_123' } }, db: fake.db }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(fake.state.events.length, 1);
+  assert.equal(fake.state.events[0].processing_status, 'invalid');
+  assert.equal(fake.state.withdrawal.status, 'processing');
+  assert.equal(fake.state.balance, 900);
+});
+
+test('unmatched B2C timeout is durably recorded without releasing reserved funds', async () => {
+  const fake = fakeB2cDb({ conversationId: 'OTHER', originatorId: 'OTHER_ORG', balance: 600 });
+  const res = response();
+
+  await paymentsRouter.handleB2cTimeout({
+    body: { Result: { ConversationID: 'UNKNOWN', OriginatorConversationID: 'UNKNOWN_ORG' } },
+    db: fake.db
+  }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(fake.state.withdrawal.status, 'processing');
+  assert.equal(fake.state.balance, 600);
+  assert.equal(fake.state.events[0].processing_status, 'unmatched');
+});
+
 test('conflicting callback identifiers are rejected and recorded for reconciliation', async () => {
   const fake = fakeB2cDb();
   const res = response();
