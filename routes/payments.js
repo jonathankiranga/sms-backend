@@ -632,7 +632,7 @@ async function recordB2cCallbackEvent(db, eventType, body) {
         eventType,
         result.ConversationID ? String(result.ConversationID) : null,
         result.OriginatorConversationID ? String(result.OriginatorConversationID) : null,
-        result.ResultCode === undefined ? null : Number(result.ResultCode),
+        result.ResultCode === undefined || !Number.isInteger(Number(result.ResultCode)) ? null : Number(result.ResultCode),
         JSON.stringify(body || {})
       ]
     );
