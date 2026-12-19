@@ -238,6 +238,23 @@ async function registerC2BUrls(validationUrl, confirmationUrl, credentials = nul
  * SecurityCredential must be the encrypted initiator password generated with
  * Safaricom's production certificate (or sandbox certificate for sandbox).
  */
+function getB2cCallbackUrls() {
+  const baseUrl = getPublicBaseUrl();
+  const resultUrl = `${baseUrl}/v1/payments/b2c/result`;
+  const timeoutUrl = `${baseUrl}/v1/payments/b2c/timeout`;
+
+  for (const [name, url] of Object.entries({ resultUrl, timeoutUrl })) {
+    let parsed;
+    try { parsed = new URL(url); }
+    catch (_) { throw new Error(`[MPESA B2C] Generated ${name} callback URL is invalid`); }
+    if (parsed.protocol !== 'https:') {
+      throw new Error('[MPESA B2C] BASE_URL must use HTTPS for Daraja callback URLs');
+    }
+  }
+
+  return { resultUrl, timeoutUrl };
+}
+
 function validateB2cConfig() {
   const env = process.env.MPESA_ENV || 'sandbox';
   if (process.env.NODE_ENV === 'production' && env !== 'production') {
@@ -249,27 +266,20 @@ function validateB2cConfig() {
     MPESA_CONSUMER_SECRET: process.env.MPESA_CONSUMER_SECRET,
     MPESA_B2C_INITIATOR_NAME: process.env.MPESA_B2C_INITIATOR_NAME,
     MPESA_B2C_SECURITY_CREDENTIAL: process.env.MPESA_B2C_SECURITY_CREDENTIAL,
-    MPESA_B2C_SHORTCODE: process.env.MPESA_B2C_SHORTCODE,
-    MPESA_B2C_RESULT_URL: process.env.MPESA_B2C_RESULT_URL,
-    MPESA_B2C_TIMEOUT_URL: process.env.MPESA_B2C_TIMEOUT_URL
+    MPESA_B2C_SHORTCODE: process.env.MPESA_B2C_SHORTCODE
   };
   const missing = Object.keys(required).filter(key => !required[key]);
   if (missing.length) throw new Error('[MPESA B2C] Missing configuration: ' + missing.join(', '));
-  for (const key of ['MPESA_B2C_RESULT_URL', 'MPESA_B2C_TIMEOUT_URL']) {
-    const parsed = new URL(required[key]);
-    if (parsed.protocol !== 'https:') throw new Error('[MPESA B2C] Callback URLs must use HTTPS');
-  }
+  return getB2cCallbackUrls();
 }
 
 async function b2cPayment(phone, amount, occasion) {
-  validateB2cConfig();
+  const { resultUrl, timeoutUrl } = validateB2cConfig();
   const consumerKey = process.env.MPESA_CONSUMER_KEY;
   const consumerSecret = process.env.MPESA_CONSUMER_SECRET;
   const initiatorName = process.env.MPESA_B2C_INITIATOR_NAME;
   const securityCredential = process.env.MPESA_B2C_SECURITY_CREDENTIAL;
   const shortcode = process.env.MPESA_B2C_SHORTCODE;
-  const resultUrl = process.env.MPESA_B2C_RESULT_URL;
-  const timeoutUrl = process.env.MPESA_B2C_TIMEOUT_URL;
   const env = process.env.MPESA_ENV || 'sandbox';
 
   const cleanPhone = String(phone).replace(/\D/g, '').replace(/^0/, '254').replace(/^\+/, '');
@@ -315,6 +325,6 @@ async function b2cPayment(phone, amount, occasion) {
   return data;
 }
 
-module.exports = { getAccessToken, getPublicBaseUrl, stkPush, stkPushQuery, registerC2BUrls, b2cPayment, validateB2cConfig };
+module.exports = { getAccessToken, getPublicBaseUrl, getB2cCallbackUrls, stkPush, stkPushQuery, registerC2BUrls, b2cPayment, validateB2cConfig };
 
 
