@@ -21,8 +21,14 @@ test('acceptance email uses the complete canonical headteacher terms document', 
   assert.match(email.text, /Sample School/);
   assert.match(email.text, /4 December 2026, 12:00/);
 
+  const escapeHtml = value => String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\"/g, '&quot;');
+
   for (const section of TERMS.sections) {
-    assert.ok(email.html.includes(section.heading), 'HTML email is missing ' + section.heading);
+    assert.ok(email.html.includes(escapeHtml(section.heading)), 'HTML email is missing ' + section.heading);
     assert.ok(email.text.includes(section.heading), 'Text email is missing ' + section.heading);
   }
 
