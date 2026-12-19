@@ -35,4 +35,12 @@ HAVING COUNT(*) > 1;
 -- If the preflight query returns rows, resolve them against wallet_withdrawals
 -- and the actual ledger before running this statement.
 ALTER TABLE wallet_transactions
-  ADD UNIQUE KEY uq_wallet_withdrawal_ledger (reference_type, reference_id, txn_type);
+  ADD COLUMN withdrawal_ledger_key VARCHAR(180)
+    GENERATED ALWAYS AS (
+      CASE
+        WHEN reference_type IN ('withdrawal', 'withdrawal_reversal')
+          THEN CONCAT(reference_type, ':', txn_type, ':', reference_id)
+        ELSE NULL
+      END
+    ) STORED,
+  ADD UNIQUE KEY uq_wallet_withdrawal_ledger (withdrawal_ledger_key);
