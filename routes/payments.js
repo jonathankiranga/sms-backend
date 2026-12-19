@@ -712,3 +712,5 @@ router.post('/b2c/timeout', handleB2cTimeout);
 module.exports = router;
 router.ensureSchoolCallbackKey = ensureSchoolCallbackKey;
 router.handleStkCallback = handleStkCallback;
+router.handleB2cResult = handleB2cResult;
+router.handleB2cTimeout = handleB2cTimeout;
