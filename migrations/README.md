@@ -8,6 +8,7 @@ Only SQL files explicitly registered in `manifest.json` are eligible for this ru
 - `npm run migrate:plan` — read-only pending migration plan.
 - `npm run migrate:up` — applies registered pending migrations only when `MIGRATIONS_ALLOW_APPLY=true`.
 - Production execution additionally requires `MIGRATIONS_ALLOW_PROD=true`.
+- SQL containing `DROP`, `TRUNCATE`, `DELETE`, `REPLACE`, or destructive `ALTER TABLE` requires `destructive: true` on that manifest entry and `MIGRATIONS_ALLOW_DESTRUCTIVE=true`. Unqualified `UPDATE` statements are also blocked unless explicitly approved.
 
 Use `MIGRATIONS_ALLOW_APPLY=true npm run migrate:up` only after reviewing the plan and taking a verified backup. On PowerShell:
 
@@ -16,6 +17,8 @@ $env:MIGRATIONS_ALLOW_APPLY = "true"
 npm run migrate:up
 Remove-Item Env:MIGRATIONS_ALLOW_APPLY
 ```
+
+Destructive migration approval is a separate, additional control. Do not set it unless the migration has been independently reviewed and the backup has been verified.
 
 For production, set `MIGRATIONS_ALLOW_PROD=true` only for the controlled deployment window. The runner obtains a MySQL advisory lock, applies migrations in version order, records SHA-256 checksums, and stops at the first SQL error. It does not automatically roll back DDL: MySQL/MariaDB DDL can implicitly commit.
 
