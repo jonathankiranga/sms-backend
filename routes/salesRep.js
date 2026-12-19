@@ -632,7 +632,7 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       }
     }
 
-    if (String(result?.ResponseCode) !== '0' || !result?.ConversationID || !result?.OriginatorConversationID) {
+    if (String(result?.ResponseCode) !== '0') {
       const reason = String(result?.ResponseDescription || result?.errorMessage || 'M-Pesa rejected the B2C request').slice(0, 500);
       await conn.beginTransaction();
       const [[lockedWithdrawal]] = await conn.execute(
@@ -664,17 +664,20 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       return res.status(502).json({ error: 'M-Pesa rejected the B2C payout', detail: reason, withdrawal_id: withdrawalId });
     }
 
-    await conn.beginTransaction();
-    if (String(result.OriginatorConversationID) !== originatorConversationId) {
-      console.error('[B2C WITHDRAWAL CORRELATION MISMATCH]', withdrawalId);
+    // ResponseCode=0 means Daraja accepted the request. Missing or inconsistent
+    // correlation fields are ambiguous, not a definite rejection: never refund.
+    if (!result?.ConversationID || String(result?.OriginatorConversationID) !== originatorConversationId) {
+      console.error('[B2C WITHDRAWAL CORRELATION INCOMPLETE]', withdrawalId);
       return res.status(202).json({
         withdrawal_id: withdrawalId,
         amount: withdrawAmount,
         balance_after: newBalance,
         status: 'processing',
-        message: 'M-Pesa accepted the request but returned an unexpected correlation identifier. Funds remain reserved for reconciliation.'
+        message: 'M-Pesa accepted the request but its correlation details are incomplete. Funds remain reserved for reconciliation.'
       });
     }
+
+    await conn.beginTransaction();
     await conn.execute(
       'UPDATE sales_rep_b2c_requests SET conversation_id = ? WHERE withdrawal_id = ? AND originator_conversation_id = ?',
       [result.ConversationID, withdrawalId, originatorConversationId]
