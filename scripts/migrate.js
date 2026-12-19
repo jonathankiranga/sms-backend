@@ -22,6 +22,7 @@ function loadManifest() {
   for (const item of manifest.migrations) {
     if (!item || !/^\d{14}$/.test(item.version) ||
         typeof item.file !== 'string' ||
+        !item.file.startsWith(item.version + '_') ||
         !/^[0-9]{14}_[a-z0-9_]+\.sql$/.test(item.file)) {
       throw new Error('Invalid migration manifest entry. Use a 14-digit timestamp and a matching SQL filename.');
     }
