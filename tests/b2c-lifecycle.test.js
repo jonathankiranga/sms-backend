@@ -234,6 +234,21 @@ test('malformed B2C result payload is durably marked invalid', async () => {
   assert.equal(fake.state.balance, 900);
 });
 
+test('null and empty B2C result codes are rejected instead of treated as success', async () => {
+  for (const resultCode of [null, '']) {
+    const fake = fakeB2cDb();
+    const res = response();
+    await paymentsRouter.handleB2cResult({
+      body: { Result: { ResultCode: resultCode, ConversationID: 'AG_123', OriginatorConversationID: 'ORG_123' } },
+      db: fake.db
+    }, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(fake.state.withdrawal.status, 'processing');
+    assert.equal(fake.state.totalWithdrawn, 0);
+    assert.equal(fake.state.events[0].processing_status, 'invalid');
+  }
+});
+
 test('unmatched B2C timeout is durably recorded without releasing reserved funds', async () => {
   const fake = fakeB2cDb({ conversationId: 'OTHER', originatorId: 'OTHER_ORG', balance: 600 });
   const res = response();
