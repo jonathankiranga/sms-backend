@@ -694,7 +694,8 @@ async function handleB2cResult(req, res, eventType = 'result') {
     await conn.beginTransaction();
     const [matches] = await conn.execute(
       `SELECT w.withdrawal_id, w.rep_id, w.amount, w.status,
-              b.conversation_id, b.originator_conversation_id
+              b.conversation_id, b.originator_conversation_id,
+              b.mpesa_receipt, b.callback_payload
        FROM sales_rep_b2c_requests b
        JOIN wallet_withdrawals w ON w.withdrawal_id = b.withdrawal_id
        WHERE (? IS NOT NULL AND b.conversation_id = ?)
@@ -724,12 +725,32 @@ async function handleB2cResult(req, res, eventType = 'result') {
     // A replay is audit evidence in its own callback-event row. Never let it
     // overwrite the first callback payload or receipt attached to the withdrawal.
     if (withdrawal.status !== 'processing') {
-      await conn.execute(
-        "UPDATE sales_rep_b2c_callback_events SET processing_status = 'duplicate', withdrawal_id = ?, error_message = NULL, processed_at = NOW() WHERE event_id = ?",
-        [withdrawal.withdrawal_id, callbackEventId]
+      let originalResultCode = null;
+      try {
+        const originalPayload = typeof withdrawal.callback_payload === 'string'
+          ? JSON.parse(withdrawal.callback_payload)
+          : withdrawal.callback_payload;
+        originalResultCode = parseB2cResultCode(originalPayload?.Result?.ResultCode);
+      } catch (_) {
+        originalResultCode = null;
+      }
+      const originalReceipt = withdrawal.mpesa_receipt ? String(withdrawal.mpesa_receipt) : null;
+      const conflictingReplay = originalResultCode !== resultCode ||
+        (originalReceipt && receipt && originalReceipt !== receipt);
+      await updateB2cCallbackEvent(
+        db,
+        callbackEventId,
+        conflictingReplay ? 'ambiguous' : 'duplicate',
+        withdrawal.withdrawal_id,
+        conflictingReplay
+          ? 'Conflicting replay differs from the original final result or M-Pesa receipt; original settlement evidence was preserved'
+          : null
       );
       await conn.commit();
-      return res.status(200).json({ ResultCode: 0, ResultDesc: 'Duplicate B2C result acknowledged' });
+      return res.status(200).json({
+        ResultCode: conflictingReplay ? 1 : 0,
+        ResultDesc: conflictingReplay ? 'Conflicting duplicate callback recorded for reconciliation' : 'Duplicate B2C result acknowledged'
+      });
     }
 
     // Persist the first final callback as the immutable settlement evidence.
