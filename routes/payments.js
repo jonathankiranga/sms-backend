@@ -687,8 +687,9 @@ async function handleB2cResult(req, res, eventType = 'result') {
   const conversationId = result.ConversationID ? String(result.ConversationID) : null;
   const params = getB2cResultParameters(result);
   const receipt = params.TransactionReceipt ? String(params.TransactionReceipt) : (result.TransactionID ? String(result.TransactionID) : null);
-  const conn = await db.getConnection();
+  let conn;
   try {
+    conn = await db.getConnection();
     await ensureB2cWithdrawalTables(conn);
     await conn.beginTransaction();
     const [matches] = await conn.execute(
@@ -774,14 +775,14 @@ async function handleB2cResult(req, res, eventType = 'result') {
     console.log(`[B2C CALLBACK] Withdrawal ${withdrawal.withdrawal_id}: ${resultCode === 0 ? 'completed' : 'failed'}`);
     return res.status(200).json({ ResultCode: 0, ResultDesc: 'B2C result processed' });
   } catch (err) {
-    try { await conn.rollback(); } catch (_) {}
+    if (conn) { try { await conn.rollback(); } catch (_) {} }
     try { await updateB2cCallbackEvent(db, callbackEventId, 'error', null, String(err.message || 'Callback processing failed').slice(0, 500)); } catch (eventUpdateError) {
       console.error('[B2C CALLBACK EVENT UPDATE]', eventUpdateError.message);
     }
     console.error('[B2C CALLBACK ERROR]', err.message);
     return res.status(200).json({ ResultCode: 1, ResultDesc: 'Callback processing failed; Safaricom may retry' });
   } finally {
-    conn.release();
+    if (conn) conn.release();
   }
 }
 
@@ -801,8 +802,9 @@ async function handleB2cTimeout(req, res) {
   const result = req.body?.Result || {};
   const conversationId = result.ConversationID ? String(result.ConversationID) : null;
   const originatorId = result.OriginatorConversationID ? String(result.OriginatorConversationID) : null;
-  const conn = await db.getConnection();
+  let conn;
   try {
+    conn = await db.getConnection();
     await ensureB2cWithdrawalTables(conn);
     const [matches] = await conn.execute(
       `SELECT withdrawal_id
@@ -822,11 +824,15 @@ async function handleB2cTimeout(req, res) {
     console.error('[B2C QUEUE TIMEOUT]', JSON.stringify(req.body || {}).slice(0, 2000));
     return res.status(200).json({ ResultCode: 0, ResultDesc: 'Timeout recorded; withdrawal retained pending final result or reconciliation' });
   } catch (err) {
-    await updateB2cCallbackEvent(db, callbackEventId, 'error', null, String(err.message || 'Timeout processing failed').slice(0, 500));
+    try {
+      await updateB2cCallbackEvent(db, callbackEventId, 'error', null, String(err.message || 'Timeout processing failed').slice(0, 500));
+    } catch (eventUpdateError) {
+      console.error('[B2C TIMEOUT EVENT UPDATE]', eventUpdateError.message);
+    }
     console.error('[B2C QUEUE TIMEOUT ERROR]', err.message);
     return res.status(200).json({ ResultCode: 1, ResultDesc: 'Timeout recorded but correlation failed; reconciliation required' });
   } finally {
-    conn.release();
+    if (conn) conn.release();
   }
 }
 
