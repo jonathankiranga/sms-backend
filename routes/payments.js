@@ -619,6 +619,12 @@ async function ensureB2cWithdrawalTables(db) {
   await db.execute('INSERT IGNORE INTO sales_rep_withdrawal_lock (lock_id, withdrawal_id) VALUES (1, NULL)');
 }
 
+function parseB2cResultCode(value) {
+  if (value === undefined || value === null || String(value).trim() === '') return null;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
 async function recordB2cCallbackEvent(db, eventType, body) {
   const result = body?.Result || {};
   const conn = await db.getConnection();
@@ -632,7 +638,7 @@ async function recordB2cCallbackEvent(db, eventType, body) {
         eventType,
         result.ConversationID ? String(result.ConversationID) : null,
         result.OriginatorConversationID ? String(result.OriginatorConversationID) : null,
-        result.ResultCode === undefined || !Number.isInteger(Number(result.ResultCode)) ? null : Number(result.ResultCode),
+        parseB2cResultCode(result.ResultCode),
         JSON.stringify(body || {})
       ]
     );
@@ -672,17 +678,13 @@ async function handleB2cResult(req, res, eventType = 'result') {
   }
 
   const result = req.body?.Result;
-  if (!result || result.ResultCode === undefined) {
-    await updateB2cCallbackEvent(db, callbackEventId, 'invalid', null, 'Missing ResultCode in callback payload');
-    return res.status(200).json({ ResultCode: 1, ResultDesc: 'Invalid B2C result payload' });
+  const resultCode = parseB2cResultCode(result?.ResultCode);
+  if (!result || resultCode === null) {
+    await updateB2cCallbackEvent(db, callbackEventId, 'invalid', null, 'Missing or invalid ResultCode in callback payload');
+    return res.status(200).json({ ResultCode: 1, ResultDesc: 'Invalid B2C result payload or result code' });
   }
   const originatorId = result.OriginatorConversationID ? String(result.OriginatorConversationID) : null;
   const conversationId = result.ConversationID ? String(result.ConversationID) : null;
-  const resultCode = Number(result.ResultCode);
-  if (!Number.isInteger(resultCode) || resultCode < 0) {
-    await updateB2cCallbackEvent(db, callbackEventId, 'invalid', null, 'Invalid B2C result code');
-    return res.status(200).json({ ResultCode: 1, ResultDesc: 'Invalid B2C result code' });
-  }
   const params = getB2cResultParameters(result);
   const receipt = params.TransactionReceipt ? String(params.TransactionReceipt) : (result.TransactionID ? String(result.TransactionID) : null);
   const conn = await db.getConnection();
