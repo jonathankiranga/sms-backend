@@ -26,8 +26,8 @@ test('SQL splitter ignores comments and supports custom DELIMITER blocks', () =>
 });
 
 test('SQL splitter handles escaped quote characters', () => {
-  assert.deepEqual(splitSqlStatements("INSERT INTO t VALUES ('it\\\\'s; ok'); SELECT 1;"), [
-    "INSERT INTO t VALUES ('it\\\\'s; ok')",
+  assert.deepEqual(splitSqlStatements("INSERT INTO t VALUES ('it\\'s; ok'); SELECT 1;"), [
+    "INSERT INTO t VALUES ('it\\'s; ok')",
     'SELECT 1'
   ]);
 });
