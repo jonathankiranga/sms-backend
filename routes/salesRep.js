@@ -551,11 +551,18 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       });
     }
 
+    const originatorConversationId = `CBC${Date.now().toString(36)}${crypto.randomBytes(6).toString('hex')}`;
     const [created] = await conn.execute(
       "INSERT INTO wallet_withdrawals (rep_id, amount, status, mpesa_phone, mpesa_reference) VALUES (?, ?, 'processing', ?, ?)",
       [rep_id, withdrawAmount, targetPhone, `WDR-${Date.now()}-${rep_id}`]
     );
     withdrawalId = created.insertId;
+    // Persist callback correlation in the same transaction as the wallet debit.
+    // Safaricom may callback before the HTTP response containing ConversationID returns.
+    await conn.execute(
+      'INSERT INTO sales_rep_b2c_requests (withdrawal_id, originator_conversation_id) VALUES (?, ?)',
+      [withdrawalId, originatorConversationId]
+    );
     const newBalance = currentBalance - withdrawAmount;
     await conn.execute(
       'UPDATE rep_wallets SET balance = ? WHERE rep_id = ?',
@@ -575,7 +582,7 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
     // The funds and global lock remain held until Safaricom returns the final Result callback.
     let result;
     try {
-      result = await mpesa.b2cPayment(targetPhone, withdrawAmount, `WDR-${withdrawalId}`);
+      result = await mpesa.b2cPayment(targetPhone, withdrawAmount, `WDR-${withdrawalId}`, { originatorConversationId });
     } catch (requestError) {
       if (requestError.mpesaResponse) {
         result = requestError.mpesaResponse;
@@ -658,8 +665,8 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
 
     await conn.beginTransaction();
     await conn.execute(
-      'INSERT INTO sales_rep_b2c_requests (withdrawal_id, originator_conversation_id, conversation_id) VALUES (?, ?, ?)',
-      [withdrawalId, result.OriginatorConversationID, result.ConversationID]
+      'UPDATE sales_rep_b2c_requests SET originator_conversation_id = ?, conversation_id = ? WHERE withdrawal_id = ?',
+      [result.OriginatorConversationID || originatorConversationId, result.ConversationID, withdrawalId]
     );
     await conn.execute(
       'UPDATE wallet_withdrawals SET mpesa_reference = ? WHERE withdrawal_id = ?',
