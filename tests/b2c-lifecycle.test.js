@@ -221,6 +221,23 @@ test('B2C queue timeout is durably recorded and retains reserved funds pending f
   assert.equal(fake.state.events[0].withdrawal_id, 41);
 });
 
+test('conflicting callback identifiers are rejected and recorded for reconciliation', async () => {
+  const fake = fakeB2cDb();
+  const res = response();
+
+  await paymentsRouter.handleB2cResult({
+    body: resultPayload(0, { ConversationID: 'UNEXPECTED_CONVERSATION' }),
+    db: fake.db
+  }, res);
+
+  assert.equal(res.statusCode, 503);
+  assert.equal(fake.state.withdrawal.status, 'processing');
+  assert.equal(fake.state.totalWithdrawn, 0);
+  assert.equal(fake.state.reversalCredits, 0);
+  assert.equal(fake.state.events[0].processing_status, 'ambiguous');
+  assert.equal(fake.state.events[0].withdrawal_id, 41);
+});
+
 test('callback arriving before Daraja response is correlated by persisted originator ID', async () => {
   const fake = fakeB2cDb({ conversationId: null });
   const res = response();
