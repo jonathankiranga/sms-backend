@@ -39,9 +39,10 @@ test('state comparison identifies pending migrations and checksum changes', () =
     { version: '20261219000200', file: '20261219000200_second.sql' }
   ];
   const checksum = crypto.createHash('sha256').update('first').digest('hex');
+  const checksums = new Map([[registry[0].file, checksum], [registry[1].file, crypto.createHash('sha256').update('second').digest('hex')]]);
   const result = compareState(registry, [
     { version: '20261219000100', filename: registry[0].file, checksum }
-  ]);
+  ], file => checksums.get(file));
   assert.equal(result.pending.length, 1);
   assert.equal(result.pending[0].file, registry[1].file);
   assert.deepEqual(result.changed, []);
@@ -50,10 +51,11 @@ test('state comparison identifies pending migrations and checksum changes', () =
 
 test('state comparison blocks modified applied files and unregistered applied versions', () => {
   const registry = [{ version: '20261219000100', file: '20261219000100_first.sql' }];
+  const expectedChecksum = crypto.createHash('sha256').update('first').digest('hex');
   const result = compareState(registry, [
     { version: '20261219000100', filename: registry[0].file, checksum: 'wrong-checksum' },
     { version: '20261218000100', filename: '20261218000100_removed.sql', checksum: 'x' }
-  ]);
+  ], () => expectedChecksum);
   assert.equal(result.changed.length, 1);
   assert.equal(result.unknown.length, 1);
 });
