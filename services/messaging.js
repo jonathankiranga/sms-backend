@@ -103,13 +103,13 @@ const EMAIL_TEMPLATE_DEFAULTS = {
 function validateOtpHtml(html) {
   const value = String(html === undefined || html === null ? '' : html);
   if (!value.trim()) return { valid: false, reason: 'OTP email HTML cannot be empty.' };
-  if (!/{{\\s*otp_code\\s*}}/.test(value)) {
+  if (!/{{\s*otp_code\s*}}/.test(value)) {
     return { valid: false, reason: 'OTP email HTML must contain the {{otp_code}} placeholder.' };
   }
   if (/<[^<>]*$/.test(value)) {
     return { valid: false, reason: 'OTP email HTML ends with an incomplete HTML tag.' };
   }
-  if (/\\\\+</.test(value)) {
+  if (/\\+</.test(value)) {
     return { valid: false, reason: 'OTP email HTML contains an escaped opening angle bracket.' };
   }
   return { valid: true, reason: null };
