@@ -273,7 +273,7 @@ function validateB2cConfig() {
   return getB2cCallbackUrls();
 }
 
-async function b2cPayment(phone, amount, occasion) {
+async function b2cPayment(phone, amount, occasion, options = {}) {
   const { resultUrl, timeoutUrl } = validateB2cConfig();
   const consumerKey = process.env.MPESA_CONSUMER_KEY;
   const consumerSecret = process.env.MPESA_CONSUMER_SECRET;
@@ -288,6 +288,11 @@ async function b2cPayment(phone, amount, occasion) {
     throw new Error('[MPESA B2C] Amount must be a positive whole number of Kenya shillings');
   }
 
+  const originatorConversationId = options.originatorConversationId || `W${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`;
+  if (!/^[A-Za-z0-9]{1,20}$/.test(originatorConversationId)) {
+    throw new Error('[MPESA B2C] OriginatorConversationID must be 1-20 alphanumeric characters');
+  }
+
   const token = await getAccessToken(consumerKey, consumerSecret, env);
   let response;
   try {
@@ -296,7 +301,7 @@ async function b2cPayment(phone, amount, occasion) {
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     signal: AbortSignal.timeout(20000),
     body: JSON.stringify({
-      OriginatorConversationID: `W${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`,
+      OriginatorConversationID: originatorConversationId,
       InitiatorName: initiatorName,
       SecurityCredential: securityCredential,
       CommandID: 'BusinessPayment',

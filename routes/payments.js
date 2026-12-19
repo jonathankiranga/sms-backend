@@ -600,7 +600,64 @@ async function ensureB2cWithdrawalTables(db) {
     UNIQUE KEY uq_b2c_originator (originator_conversation_id),
     UNIQUE KEY uq_b2c_conversation (conversation_id)
   ) ENGINE=InnoDB`);
+  await db.execute(`CREATE TABLE IF NOT EXISTS sales_rep_b2c_callback_events (
+    event_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    event_type VARCHAR(24) NOT NULL,
+    conversation_id VARCHAR(100) NULL,
+    originator_conversation_id VARCHAR(100) NULL,
+    withdrawal_id BIGINT NULL,
+    result_code INT NULL,
+    processing_status ENUM('received','processed','duplicate','unmatched','ambiguous','awaiting_result','invalid','error') NOT NULL DEFAULT 'received',
+    payload JSON NOT NULL,
+    error_message VARCHAR(500) NULL,
+    received_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    processed_at DATETIME NULL,
+    KEY idx_b2c_event_correlation (originator_conversation_id, conversation_id),
+    KEY idx_b2c_event_status (processing_status, received_at),
+    KEY idx_b2c_event_withdrawal (withdrawal_id)
+  ) ENGINE=InnoDB`);
   await db.execute('INSERT IGNORE INTO sales_rep_withdrawal_lock (lock_id, withdrawal_id) VALUES (1, NULL)');
+}
+
+function parseB2cResultCode(value) {
+  if (value === undefined || value === null || String(value).trim() === '') return null;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+async function recordB2cCallbackEvent(db, eventType, body) {
+  const result = body?.Result || {};
+  const conn = await db.getConnection();
+  try {
+    await ensureB2cWithdrawalTables(conn);
+    const [insert] = await conn.execute(
+      `INSERT INTO sales_rep_b2c_callback_events
+         (event_type, conversation_id, originator_conversation_id, result_code, payload)
+       VALUES (?, ?, ?, ?, ?)`,
+      [
+        eventType,
+        result.ConversationID ? String(result.ConversationID) : null,
+        result.OriginatorConversationID ? String(result.OriginatorConversationID) : null,
+        parseB2cResultCode(result.ResultCode),
+        JSON.stringify(body || {})
+      ]
+    );
+    return insert.insertId;
+  } finally {
+    conn.release();
+  }
+}
+
+async function updateB2cCallbackEvent(db, eventId, status, withdrawalId = null, errorMessage = null) {
+  await db.execute(
+    `UPDATE sales_rep_b2c_callback_events
+     SET processing_status = ?,
+         withdrawal_id = COALESCE(?, withdrawal_id),
+         error_message = ?,
+         processed_at = IF(? IN ('processed','duplicate','invalid','error'), NOW(), processed_at)
+     WHERE event_id = ?`,
+    [status, withdrawalId, errorMessage, status, eventId]
+  );
 }
 
 function getB2cResultParameters(result) {
@@ -610,44 +667,69 @@ function getB2cResultParameters(result) {
   return values;
 }
 
-async function handleB2cResult(req, res) {
+async function handleB2cResult(req, res, eventType = 'result') {
+  const db = req.db;
+  let callbackEventId;
+  try {
+    callbackEventId = await recordB2cCallbackEvent(db, eventType, req.body);
+  } catch (eventError) {
+    console.error('[B2C CALLBACK EVENT PERSISTENCE]', eventError.message);
+    return res.status(503).json({ ResultCode: 1, ResultDesc: 'Callback could not be durably recorded; retry' });
+  }
+
   const result = req.body?.Result;
-  if (!result || result.ResultCode === undefined) {
-    return res.status(200).json({ ResultCode: 1, ResultDesc: 'Invalid B2C result payload' });
+  const resultCode = parseB2cResultCode(result?.ResultCode);
+  if (!result || resultCode === null) {
+    await updateB2cCallbackEvent(db, callbackEventId, 'invalid', null, 'Missing or invalid ResultCode in callback payload');
+    return res.status(200).json({ ResultCode: 1, ResultDesc: 'Invalid B2C result payload or result code' });
   }
   const originatorId = result.OriginatorConversationID ? String(result.OriginatorConversationID) : null;
   const conversationId = result.ConversationID ? String(result.ConversationID) : null;
-  const resultCode = Number(result.ResultCode);
-  if (!Number.isInteger(resultCode) || resultCode < 0) {
-    return res.status(200).json({ ResultCode: 1, ResultDesc: 'Invalid B2C result code' });
-  }
   const params = getB2cResultParameters(result);
   const receipt = params.TransactionReceipt ? String(params.TransactionReceipt) : (result.TransactionID ? String(result.TransactionID) : null);
-  const db = req.db;
-  const conn = await db.getConnection();
+  let conn;
   try {
+    conn = await db.getConnection();
     await ensureB2cWithdrawalTables(conn);
     await conn.beginTransaction();
     const [matches] = await conn.execute(
-      `SELECT w.withdrawal_id, w.rep_id, w.amount, w.status
+      `SELECT w.withdrawal_id, w.rep_id, w.amount, w.status,
+              b.conversation_id, b.originator_conversation_id
        FROM sales_rep_b2c_requests b
        JOIN wallet_withdrawals w ON w.withdrawal_id = b.withdrawal_id
        WHERE (? IS NOT NULL AND b.conversation_id = ?)
           OR (? IS NOT NULL AND b.originator_conversation_id = ?)
-       LIMIT 1 FOR UPDATE`,
+       LIMIT 2 FOR UPDATE`,
       [conversationId, conversationId, originatorId, originatorId]
     );
-    if (!matches.length) {
+    if (matches.length !== 1) {
       await conn.rollback();
-      console.error('[B2C CALLBACK] No withdrawal matches conversation', conversationId, originatorId);
+      const status = matches.length > 1 ? 'ambiguous' : 'unmatched';
+      const reason = matches.length > 1
+        ? 'Callback identifiers matched multiple withdrawals'
+        : 'No withdrawal currently matches callback identifiers';
+      await updateB2cCallbackEvent(db, callbackEventId, status, null, reason);
+      console.error('[B2C CALLBACK] Correlation unresolved', conversationId, originatorId);
       return res.status(503).json({ ResultCode: 1, ResultDesc: 'Withdrawal correlation is not ready; retry callback' });
     }
+
     const withdrawal = matches[0];
+    if ((conversationId && withdrawal.conversation_id && conversationId !== withdrawal.conversation_id) ||
+        (originatorId && withdrawal.originator_conversation_id && originatorId !== withdrawal.originator_conversation_id)) {
+      await conn.rollback();
+      await updateB2cCallbackEvent(db, callbackEventId, 'ambiguous', withdrawal.withdrawal_id, 'Callback identifiers conflict with persisted withdrawal correlation');
+      return res.status(503).json({ ResultCode: 1, ResultDesc: 'Withdrawal correlation conflict; retry callback' });
+    }
+
     await conn.execute(
       'UPDATE sales_rep_b2c_requests SET mpesa_receipt = COALESCE(?, mpesa_receipt), callback_payload = ? WHERE withdrawal_id = ?',
       [receipt, JSON.stringify(req.body), withdrawal.withdrawal_id]
     );
     if (withdrawal.status !== 'processing') {
+      await conn.execute(
+        "UPDATE sales_rep_b2c_callback_events SET processing_status = 'duplicate', withdrawal_id = ?, error_message = NULL, processed_at = NOW() WHERE event_id = ?",
+        [withdrawal.withdrawal_id, callbackEventId]
+      );
       await conn.commit();
       return res.status(200).json({ ResultCode: 0, ResultDesc: 'Duplicate B2C result acknowledged' });
     }
@@ -685,25 +767,73 @@ async function handleB2cResult(req, res) {
       'UPDATE sales_rep_withdrawal_lock SET withdrawal_id = NULL WHERE lock_id = 1 AND withdrawal_id = ?',
       [withdrawal.withdrawal_id]
     );
+    await conn.execute(
+      "UPDATE sales_rep_b2c_callback_events SET processing_status = 'processed', withdrawal_id = ?, error_message = NULL, processed_at = NOW() WHERE event_id = ?",
+      [withdrawal.withdrawal_id, callbackEventId]
+    );
     await conn.commit();
     console.log(`[B2C CALLBACK] Withdrawal ${withdrawal.withdrawal_id}: ${resultCode === 0 ? 'completed' : 'failed'}`);
     return res.status(200).json({ ResultCode: 0, ResultDesc: 'B2C result processed' });
   } catch (err) {
-    await conn.rollback();
+    if (conn) { try { await conn.rollback(); } catch (_) {} }
+    try { await updateB2cCallbackEvent(db, callbackEventId, 'error', null, String(err.message || 'Callback processing failed').slice(0, 500)); } catch (eventUpdateError) {
+      console.error('[B2C CALLBACK EVENT UPDATE]', eventUpdateError.message);
+    }
     console.error('[B2C CALLBACK ERROR]', err.message);
     return res.status(200).json({ ResultCode: 1, ResultDesc: 'Callback processing failed; Safaricom may retry' });
   } finally {
-    conn.release();
+    if (conn) conn.release();
   }
 }
 
 async function handleB2cTimeout(req, res) {
-  // Some Safaricom timeout notifications include the normal Result envelope.
-  // Process it through the same idempotent settlement path when available.
-  if (req.body?.Result?.ResultCode !== undefined) return handleB2cResult(req, res);
-  // Otherwise a queue timeout alone is ambiguous; retain funds and the lock.
-  console.error('[B2C QUEUE TIMEOUT]', JSON.stringify(req.body || {}).slice(0, 2000));
-  return res.status(200).json({ ResultCode: 0, ResultDesc: 'Timeout received; withdrawal retained for reconciliation' });
+  // A timeout carrying a final Result envelope is processed as a result event.
+  if (req.body?.Result?.ResultCode !== undefined) return handleB2cResult(req, res, 'timeout_result');
+
+  const db = req.db;
+  let callbackEventId;
+  try {
+    callbackEventId = await recordB2cCallbackEvent(db, 'timeout', req.body);
+  } catch (eventError) {
+    console.error('[B2C TIMEOUT EVENT PERSISTENCE]', eventError.message);
+    return res.status(503).json({ ResultCode: 1, ResultDesc: 'Timeout could not be durably recorded; retry' });
+  }
+
+  const result = req.body?.Result || {};
+  const conversationId = result.ConversationID ? String(result.ConversationID) : null;
+  const originatorId = result.OriginatorConversationID ? String(result.OriginatorConversationID) : null;
+  let conn;
+  try {
+    conn = await db.getConnection();
+    await ensureB2cWithdrawalTables(conn);
+    const [matches] = await conn.execute(
+      `SELECT withdrawal_id
+       FROM sales_rep_b2c_requests
+       WHERE (? IS NOT NULL AND conversation_id = ?)
+          OR (? IS NOT NULL AND originator_conversation_id = ?)
+       LIMIT 2`,
+      [conversationId, conversationId, originatorId, originatorId]
+    );
+    if (matches.length === 1) {
+      await updateB2cCallbackEvent(db, callbackEventId, 'awaiting_result', matches[0].withdrawal_id,
+        'Daraja queue timeout is not a final payment result; funds remain reserved pending final result or manual reconciliation');
+    } else {
+      await updateB2cCallbackEvent(db, callbackEventId, matches.length > 1 ? 'ambiguous' : 'unmatched', null,
+        matches.length > 1 ? 'Timeout identifiers matched multiple withdrawals' : 'Timeout callback could not be correlated to a withdrawal');
+    }
+    console.error('[B2C QUEUE TIMEOUT]', JSON.stringify(req.body || {}).slice(0, 2000));
+    return res.status(200).json({ ResultCode: 0, ResultDesc: 'Timeout recorded; withdrawal retained pending final result or reconciliation' });
+  } catch (err) {
+    try {
+      await updateB2cCallbackEvent(db, callbackEventId, 'error', null, String(err.message || 'Timeout processing failed').slice(0, 500));
+    } catch (eventUpdateError) {
+      console.error('[B2C TIMEOUT EVENT UPDATE]', eventUpdateError.message);
+    }
+    console.error('[B2C QUEUE TIMEOUT ERROR]', err.message);
+    return res.status(200).json({ ResultCode: 1, ResultDesc: 'Timeout recorded but correlation failed; reconciliation required' });
+  } finally {
+    if (conn) conn.release();
+  }
 }
 
 router.post('/b2c/result', handleB2cResult);
@@ -712,3 +842,5 @@ router.post('/b2c/timeout', handleB2cTimeout);
 module.exports = router;
 router.ensureSchoolCallbackKey = ensureSchoolCallbackKey;
 router.handleStkCallback = handleStkCallback;
+router.handleB2cResult = handleB2cResult;
+router.handleB2cTimeout = handleB2cTimeout;

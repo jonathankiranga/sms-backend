@@ -1,6 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const router = express.Router();
+const { validateIdempotencyKey, createRequestFingerprint, loadWithdrawalReplay } = require('../lib/withdrawal-idempotency');
 
 // ─── Auth Middleware ──────────────────────────────────────────────────────────
 // Verifies Bearer token from Authorization header against otp_sessions.
@@ -453,14 +454,25 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
   const withdrawAmount = Math.round(parsedAmount * 100) / 100;
   if (!Number.isInteger(withdrawAmount)) return res.status(400).json({ error: 'M-Pesa B2C withdrawals must be whole Kenya shillings.' });
   const mpesa = require('../services/mpesa');
-  try { mpesa.validateB2cConfig(); } catch (configError) { return res.status(503).json({ error: configError.message }); }
   const targetPhone = String(mpesa_phone || phone || '').replace(/[\s+-]/g, '').replace(/^0/, '254');
   if (!/^254[17]\d{8}$/.test(targetPhone)) {
     return res.status(400).json({ error: 'Enter a valid Kenyan M-Pesa phone number (07..., 01... or 254...)' });
   }
+  
+  let idempotencyKey;
+  try {
+    const suppliedKey = (req.get && req.get('Idempotency-Key')) ||
+      (req.headers && req.headers['idempotency-key']) ||
+      (req.body && req.body.idempotency_key);
+    idempotencyKey = validateIdempotencyKey(suppliedKey);
+  } catch (keyError) {
+    return res.status(400).json({ error: keyError.message });
+  }
+  const requestFingerprint = createRequestFingerprint(withdrawAmount, targetPhone);
 
   const conn = await req.db.getConnection();
   let withdrawalId = null;
+  let originatorConversationId = null;
   let committed = false;
   try {
     // Limits are database-backed so an administrator can change them without deployment.
@@ -500,9 +512,48 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       UNIQUE KEY uq_b2c_originator (originator_conversation_id),
       UNIQUE KEY uq_b2c_conversation (conversation_id)
     ) ENGINE=InnoDB`);
+    await conn.execute(`CREATE TABLE IF NOT EXISTS sales_rep_withdrawal_idempotency (
+      id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      rep_id BIGINT NOT NULL,
+      idempotency_key VARCHAR(128) NOT NULL,
+      request_hash CHAR(64) NOT NULL,
+      withdrawal_id BIGINT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_rep_withdrawal_idempotency (rep_id, idempotency_key),
+      KEY idx_withdrawal_idempotency_withdrawal (withdrawal_id)
+    ) ENGINE=InnoDB`);
     await conn.execute('INSERT IGNORE INTO sales_rep_withdrawal_lock (lock_id, withdrawal_id) VALUES (1, NULL)');
 
     await conn.beginTransaction();
+    // Reserve the client key inside the same transaction as the wallet debit.
+    // The unique (rep_id, key) constraint serializes concurrent retries.
+    try {
+      await conn.execute(
+        'INSERT INTO sales_rep_withdrawal_idempotency (rep_id, idempotency_key, request_hash) VALUES (?, ?, ?)',
+        [rep_id, idempotencyKey, requestFingerprint]
+      );
+    } catch (idempotencyInsertError) {
+      if (idempotencyInsertError.code !== 'ER_DUP_ENTRY') throw idempotencyInsertError;
+      await conn.rollback();
+      try {
+        const replay = await loadWithdrawalReplay(req.db, rep_id, idempotencyKey, requestFingerprint);
+        return res.status(replay.statusCode).json(replay.body);
+      } catch (replayError) {
+        return res.status(replayError.statusCode || 500).json({ error: replayError.message });
+      }
+    }
+
+    // Validate Daraja configuration only for a new request. An idempotent retry
+    // must still be able to retrieve the already-created withdrawal if config
+    // was changed or temporarily disabled after the original submission.
+    try {
+      mpesa.validateB2cConfig();
+    } catch (configError) {
+      await conn.rollback();
+      return res.status(503).json({ error: configError.message });
+    }
+
     const [[globalLock]] = await conn.execute(
       'SELECT withdrawal_id FROM sales_rep_withdrawal_lock WHERE lock_id = 1 FOR UPDATE'
     );
@@ -542,6 +593,10 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
         "INSERT INTO wallet_withdrawals (rep_id, amount, status, mpesa_phone) VALUES (?, ?, 'pending', ?)",
         [rep_id, withdrawAmount, targetPhone]
       );
+      await conn.execute(
+        'UPDATE sales_rep_withdrawal_idempotency SET withdrawal_id = ? WHERE rep_id = ? AND idempotency_key = ?',
+        [pending.insertId, rep_id, idempotencyKey]
+      );
       await conn.commit();
       return res.status(202).json({
         withdrawal_id: pending.insertId,
@@ -556,6 +611,11 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       [rep_id, withdrawAmount, targetPhone, `WDR-${Date.now()}-${rep_id}`]
     );
     withdrawalId = created.insertId;
+    await conn.execute(
+      'UPDATE sales_rep_withdrawal_idempotency SET withdrawal_id = ? WHERE rep_id = ? AND idempotency_key = ?',
+      [withdrawalId, rep_id, idempotencyKey]
+    );
+    originatorConversationId = `W${crypto.randomBytes(9).toString('hex')}`;
     const newBalance = currentBalance - withdrawAmount;
     await conn.execute(
       'UPDATE rep_wallets SET balance = ? WHERE rep_id = ?',
@@ -569,13 +629,19 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       'UPDATE sales_rep_withdrawal_lock SET withdrawal_id = ? WHERE lock_id = 1',
       [withdrawalId]
     );
+    // Persist the callback correlation before contacting Daraja. A result callback
+    // may arrive before the synchronous request response reaches this process.
+    await conn.execute(
+      'INSERT INTO sales_rep_b2c_requests (withdrawal_id, originator_conversation_id) VALUES (?, ?)',
+      [withdrawalId, originatorConversationId]
+    );
     await conn.commit();
     committed = true;
 
     // The funds and global lock remain held until Safaricom returns the final Result callback.
     let result;
     try {
-      result = await mpesa.b2cPayment(targetPhone, withdrawAmount, `WDR-${withdrawalId}`);
+      result = await mpesa.b2cPayment(targetPhone, withdrawAmount, `WDR-${withdrawalId}`, { originatorConversationId });
     } catch (requestError) {
       if (requestError.mpesaResponse) {
         result = requestError.mpesaResponse;
@@ -624,7 +690,7 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       }
     }
 
-    if (String(result?.ResponseCode) !== '0' || !result?.ConversationID || !result?.OriginatorConversationID) {
+    if (String(result?.ResponseCode) !== '0') {
       const reason = String(result?.ResponseDescription || result?.errorMessage || 'M-Pesa rejected the B2C request').slice(0, 500);
       await conn.beginTransaction();
       const [[lockedWithdrawal]] = await conn.execute(
@@ -656,25 +722,47 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       return res.status(502).json({ error: 'M-Pesa rejected the B2C payout', detail: reason, withdrawal_id: withdrawalId });
     }
 
+    // ResponseCode=0 means Daraja accepted the request. Missing or inconsistent
+    // correlation fields are ambiguous, not a definite rejection: never refund.
+    if (!result?.ConversationID || String(result?.OriginatorConversationID) !== originatorConversationId) {
+      console.error('[B2C WITHDRAWAL CORRELATION INCOMPLETE]', withdrawalId);
+      return res.status(202).json({
+        withdrawal_id: withdrawalId,
+        amount: withdrawAmount,
+        balance_after: newBalance,
+        status: 'processing',
+        message: 'M-Pesa accepted the request but its correlation details are incomplete. Funds remain reserved for reconciliation.'
+      });
+    }
+
     await conn.beginTransaction();
     await conn.execute(
-      'INSERT INTO sales_rep_b2c_requests (withdrawal_id, originator_conversation_id, conversation_id) VALUES (?, ?, ?)',
-      [withdrawalId, result.OriginatorConversationID, result.ConversationID]
+      'UPDATE sales_rep_b2c_requests SET conversation_id = ? WHERE withdrawal_id = ? AND originator_conversation_id = ?',
+      [result.ConversationID, withdrawalId, originatorConversationId]
     );
     await conn.execute(
       'UPDATE wallet_withdrawals SET mpesa_reference = ? WHERE withdrawal_id = ?',
       [result.ConversationID, withdrawalId]
     );
     await conn.commit();
+    // A callback can settle the withdrawal before the Daraja request response
+    // returns. Report the committed state rather than always claiming processing.
+    const [[latestWithdrawal]] = await conn.execute(
+      'SELECT status FROM wallet_withdrawals WHERE withdrawal_id = ?',
+      [withdrawalId]
+    );
+    const latestStatus = latestWithdrawal?.status || 'processing';
 
     return res.status(202).json({
       withdrawal_id: withdrawalId,
       amount: withdrawAmount,
       balance_after: newBalance,
       mpesa_phone: targetPhone,
-      status: 'processing',
+      status: latestStatus,
       conversation_id: result.ConversationID,
-      message: `KSh ${withdrawAmount.toLocaleString()} payout submitted to M-Pesa. The wallet will update when Safaricom confirms payment.`
+      message: latestStatus === 'completed'
+        ? `KSh ${withdrawAmount.toLocaleString()} payout has been confirmed by M-Pesa.`
+        : `KSh ${withdrawAmount.toLocaleString()} payout submitted to M-Pesa. The wallet will update when Safaricom confirms payment.`
     });
   } catch (err) {
     if (!committed) {

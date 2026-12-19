@@ -55,7 +55,7 @@ function fakeDb({ event = null, pendingRows = [], bulkRows = [] } = {}) {
       }
       if (sql.includes('SELECT * FROM mpesa_stk_callbacks')) return [[state.event].filter(Boolean)];
       if (sql.includes('SELECT checkout_request_id FROM mpesa_stk_callbacks')) return [[]];
-      if (sql.includes('SELECT txn_id, parent_phone, amount, school_id FROM payment_ledger')) return [state.pendingRows];
+      if (sql.includes('SELECT txn_id, parent_phone, parent_account_id, amount, school_id, term, academic_year FROM payment_ledger')) return [state.pendingRows];
       if (sql.includes('SELECT payment_id, school_id, term, year, amount, transaction_reference FROM premium_bulk_payments')) return [state.bulkRows];
       if (sql.includes("UPDATE payment_ledger SET notes = ?")) {
         state.pendingRows.forEach(row => { row.notes = params[0]; });
@@ -140,10 +140,10 @@ test('duplicate completed callback is acknowledged without applying the payment 
 });
 
 test('delayed callback is retryable when correlation is not yet stored, then completes on retry', async () => {
-  const fake = fakeDb(null, [], [{
+  const fake = fakeDb({ bulkRows: [{
     payment_id: 7, school_id: 'SCH000001', term: 'Term 1', year: 2026,
     amount: 600, transaction_reference: 'BAZPAY-7'
-  }]);
+  }] });
   const original = subscriptions.applyParentPayment;
   subscriptions.applyParentPayment = async () => { fake.state.applied += 1; };
   try {
