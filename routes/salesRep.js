@@ -1,7 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const router = express.Router();
-const { validateIdempotencyKey, createRequestFingerprint } = require('../lib/withdrawal-idempotency');
+const { validateIdempotencyKey, createRequestFingerprint, loadWithdrawalReplay } = require('../lib/withdrawal-idempotency');
 
 // ─── Auth Middleware ──────────────────────────────────────────────────────────
 // Verifies Bearer token from Authorization header against otp_sessions.
@@ -537,29 +537,12 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
     } catch (idempotencyInsertError) {
       if (idempotencyInsertError.code !== 'ER_DUP_ENTRY') throw idempotencyInsertError;
       await conn.rollback();
-      const [priorRows] = await req.db.execute(
-        `SELECT i.request_hash, i.withdrawal_id, w.amount, w.status, w.mpesa_phone, w.mpesa_reference
-         FROM sales_rep_withdrawal_idempotency i
-         LEFT JOIN wallet_withdrawals w ON w.withdrawal_id = i.withdrawal_id
-         WHERE i.rep_id = ? AND i.idempotency_key = ? LIMIT 1`,
-        [rep_id, idempotencyKey]
-      );
-      if (!priorRows.length || !priorRows[0].withdrawal_id) {
-        return res.status(409).json({ error: 'This withdrawal request key is already being processed. Retry shortly with the same key.' });
+      try {
+        const replay = await loadWithdrawalReplay(req.db, rep_id, idempotencyKey, requestFingerprint);
+        return res.status(replay.statusCode).json(replay.body);
+      } catch (replayError) {
+        return res.status(replayError.statusCode || 500).json({ error: replayError.message });
       }
-      const prior = priorRows[0];
-      if (prior.request_hash !== requestFingerprint) {
-        return res.status(409).json({ error: 'This Idempotency-Key was already used with a different amount or M-Pesa phone number.' });
-      }
-      return res.status(['processing', 'pending'].includes(prior.status) ? 202 : 200).json({
-        withdrawal_id: Number(prior.withdrawal_id),
-        amount: Number(prior.amount),
-        status: prior.status,
-        mpesa_phone: prior.mpesa_phone,
-        conversation_id: prior.mpesa_reference || null,
-        idempotent_replay: true,
-        message: 'This withdrawal request was already recorded. Returning its current status.'
-      });
     }
 
     const [[globalLock]] = await conn.execute(
