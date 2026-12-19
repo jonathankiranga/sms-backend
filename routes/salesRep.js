@@ -1,6 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const router = express.Router();
+const { validateIdempotencyKey, createRequestFingerprint } = require('../lib/withdrawal-idempotency');
 
 // ─── Auth Middleware ──────────────────────────────────────────────────────────
 // Verifies Bearer token from Authorization header against otp_sessions.
@@ -458,6 +459,17 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
   if (!/^254[17]\d{8}$/.test(targetPhone)) {
     return res.status(400).json({ error: 'Enter a valid Kenyan M-Pesa phone number (07..., 01... or 254...)' });
   }
+  
+  let idempotencyKey;
+  try {
+    const suppliedKey = (req.get && req.get('Idempotency-Key')) ||
+      (req.headers && req.headers['idempotency-key']) ||
+      (req.body && req.body.idempotency_key);
+    idempotencyKey = validateIdempotencyKey(suppliedKey);
+  } catch (keyError) {
+    return res.status(400).json({ error: keyError.message });
+  }
+  const requestFingerprint = createRequestFingerprint(withdrawAmount, targetPhone);
 
   const conn = await req.db.getConnection();
   let withdrawalId = null;
@@ -501,9 +513,55 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       UNIQUE KEY uq_b2c_originator (originator_conversation_id),
       UNIQUE KEY uq_b2c_conversation (conversation_id)
     ) ENGINE=InnoDB`);
+    await conn.execute(`CREATE TABLE IF NOT EXISTS sales_rep_withdrawal_idempotency (
+      id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      rep_id BIGINT NOT NULL,
+      idempotency_key VARCHAR(128) NOT NULL,
+      request_hash CHAR(64) NOT NULL,
+      withdrawal_id BIGINT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_rep_withdrawal_idempotency (rep_id, idempotency_key),
+      KEY idx_withdrawal_idempotency_withdrawal (withdrawal_id)
+    ) ENGINE=InnoDB`);
     await conn.execute('INSERT IGNORE INTO sales_rep_withdrawal_lock (lock_id, withdrawal_id) VALUES (1, NULL)');
 
     await conn.beginTransaction();
+    // Reserve the client key inside the same transaction as the wallet debit.
+    // The unique (rep_id, key) constraint serializes concurrent retries.
+    try {
+      await conn.execute(
+        'INSERT INTO sales_rep_withdrawal_idempotency (rep_id, idempotency_key, request_hash) VALUES (?, ?, ?)',
+        [rep_id, idempotencyKey, requestFingerprint]
+      );
+    } catch (idempotencyInsertError) {
+      if (idempotencyInsertError.code !== 'ER_DUP_ENTRY') throw idempotencyInsertError;
+      await conn.rollback();
+      const [priorRows] = await req.db.execute(
+        `SELECT i.request_hash, i.withdrawal_id, w.amount, w.status, w.mpesa_phone, w.mpesa_reference
+         FROM sales_rep_withdrawal_idempotency i
+         LEFT JOIN wallet_withdrawals w ON w.withdrawal_id = i.withdrawal_id
+         WHERE i.rep_id = ? AND i.idempotency_key = ? LIMIT 1`,
+        [rep_id, idempotencyKey]
+      );
+      if (!priorRows.length || !priorRows[0].withdrawal_id) {
+        return res.status(409).json({ error: 'This withdrawal request key is already being processed. Retry shortly with the same key.' });
+      }
+      const prior = priorRows[0];
+      if (prior.request_hash !== requestFingerprint) {
+        return res.status(409).json({ error: 'This Idempotency-Key was already used with a different amount or M-Pesa phone number.' });
+      }
+      return res.status(['processing', 'pending'].includes(prior.status) ? 202 : 200).json({
+        withdrawal_id: Number(prior.withdrawal_id),
+        amount: Number(prior.amount),
+        status: prior.status,
+        mpesa_phone: prior.mpesa_phone,
+        conversation_id: prior.mpesa_reference || null,
+        idempotent_replay: true,
+        message: 'This withdrawal request was already recorded. Returning its current status.'
+      });
+    }
+
     const [[globalLock]] = await conn.execute(
       'SELECT withdrawal_id FROM sales_rep_withdrawal_lock WHERE lock_id = 1 FOR UPDATE'
     );
@@ -543,6 +601,10 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
         "INSERT INTO wallet_withdrawals (rep_id, amount, status, mpesa_phone) VALUES (?, ?, 'pending', ?)",
         [rep_id, withdrawAmount, targetPhone]
       );
+      await conn.execute(
+        'UPDATE sales_rep_withdrawal_idempotency SET withdrawal_id = ? WHERE rep_id = ? AND idempotency_key = ?',
+        [pending.insertId, rep_id, idempotencyKey]
+      );
       await conn.commit();
       return res.status(202).json({
         withdrawal_id: pending.insertId,
@@ -557,6 +619,10 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       [rep_id, withdrawAmount, targetPhone, `WDR-${Date.now()}-${rep_id}`]
     );
     withdrawalId = created.insertId;
+    await conn.execute(
+      'UPDATE sales_rep_withdrawal_idempotency SET withdrawal_id = ? WHERE rep_id = ? AND idempotency_key = ?',
+      [withdrawalId, rep_id, idempotencyKey]
+    );
     originatorConversationId = `W${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`;
     const newBalance = currentBalance - withdrawAmount;
     await conn.execute(
