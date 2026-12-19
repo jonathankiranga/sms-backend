@@ -17,25 +17,22 @@ SELECT
   w.requested_at,
   b.originator_conversation_id,
   b.conversation_id,
-  SUM(CASE WHEN t.reference_type = 'withdrawal' AND t.txn_type = 'debit' THEN 1 ELSE 0 END) AS debit_count,
-  SUM(CASE WHEN t.reference_type = 'withdrawal_reversal' AND t.txn_type = 'credit' THEN 1 ELSE 0 END) AS reversal_count,
-  SUM(CASE WHEN t.reference_type = 'withdrawal' AND t.txn_type = 'debit' THEN t.amount ELSE 0 END) AS debited_amount,
-  SUM(CASE WHEN t.reference_type = 'withdrawal_reversal' AND t.txn_type = 'credit' THEN t.amount ELSE 0 END) AS reversed_amount,
-  MAX(e.received_at) AS last_callback_at,
-  SUBSTRING_INDEX(GROUP_CONCAT(e.processing_status ORDER BY e.received_at DESC SEPARATOR ','), ',', 1) AS latest_callback_status,
+  COALESCE(t.debit_count, 0) AS debit_count,
+  COALESCE(t.reversal_count, 0) AS reversal_count,
+  COALESCE(t.debited_amount, 0) AS debited_amount,
+  COALESCE(t.reversed_amount, 0) AS reversed_amount,
+  e.last_callback_at,
+  e.latest_callback_status,
   CASE
-    WHEN SUM(CASE WHEN t.reference_type = 'withdrawal' AND t.txn_type = 'debit' THEN 1 ELSE 0 END) <> 1
+    WHEN COALESCE(t.debit_count, 0) <> 1
       THEN 'ALERT: debit missing or duplicated'
-    WHEN w.status = 'failed'
-      AND SUM(CASE WHEN t.reference_type = 'withdrawal_reversal' AND t.txn_type = 'credit' THEN 1 ELSE 0 END) <> 1
+    WHEN w.status = 'failed' AND COALESCE(t.reversal_count, 0) <> 1
       THEN 'ALERT: failed withdrawal reversal missing or duplicated'
-    WHEN w.status <> 'failed'
-      AND SUM(CASE WHEN t.reference_type = 'withdrawal_reversal' AND t.txn_type = 'credit' THEN 1 ELSE 0 END) <> 0
+    WHEN w.status <> 'failed' AND COALESCE(t.reversal_count, 0) <> 0
       THEN 'ALERT: reversal exists for non-failed withdrawal'
-    WHEN ABS(SUM(CASE WHEN t.reference_type = 'withdrawal' AND t.txn_type = 'debit' THEN t.amount ELSE 0 END) - w.amount) > 0.009
+    WHEN ABS(COALESCE(t.debited_amount, 0) - w.amount) > 0.009
       THEN 'ALERT: debit amount mismatch'
-    WHEN w.status = 'failed'
-      AND ABS(SUM(CASE WHEN t.reference_type = 'withdrawal_reversal' AND t.txn_type = 'credit' THEN t.amount ELSE 0 END) - w.amount) > 0.009
+    WHEN w.status = 'failed' AND ABS(COALESCE(t.reversed_amount, 0) - w.amount) > 0.009
       THEN 'ALERT: reversal amount mismatch'
     WHEN w.status = 'processing' AND (b.withdrawal_id IS NULL OR b.originator_conversation_id IS NULL)
       THEN 'ALERT: missing Daraja correlation'
@@ -43,14 +40,26 @@ SELECT
   END AS reconciliation_status
 FROM wallet_withdrawals w
 LEFT JOIN sales_rep_b2c_requests b ON b.withdrawal_id = w.withdrawal_id
-LEFT JOIN wallet_transactions t
-  ON t.reference_id = CAST(w.withdrawal_id AS CHAR)
- AND t.reference_type IN ('withdrawal', 'withdrawal_reversal')
-LEFT JOIN sales_rep_b2c_callback_events e ON e.withdrawal_id = w.withdrawal_id
-GROUP BY
-  w.withdrawal_id, w.rep_id, w.amount, w.status, w.mpesa_phone,
-  w.mpesa_reference, w.requested_at, b.withdrawal_id,
-  b.originator_conversation_id, b.conversation_id
+LEFT JOIN (
+  SELECT
+    reference_id,
+    SUM(CASE WHEN reference_type = 'withdrawal' AND txn_type = 'debit' THEN 1 ELSE 0 END) AS debit_count,
+    SUM(CASE WHEN reference_type = 'withdrawal_reversal' AND txn_type = 'credit' THEN 1 ELSE 0 END) AS reversal_count,
+    SUM(CASE WHEN reference_type = 'withdrawal' AND txn_type = 'debit' THEN amount ELSE 0 END) AS debited_amount,
+    SUM(CASE WHEN reference_type = 'withdrawal_reversal' AND txn_type = 'credit' THEN amount ELSE 0 END) AS reversed_amount
+  FROM wallet_transactions
+  WHERE reference_type IN ('withdrawal', 'withdrawal_reversal')
+  GROUP BY reference_id
+) t ON t.reference_id = CAST(w.withdrawal_id AS CHAR)
+LEFT JOIN (
+  SELECT
+    withdrawal_id,
+    MAX(received_at) AS last_callback_at,
+    SUBSTRING_INDEX(GROUP_CONCAT(processing_status ORDER BY received_at DESC SEPARATOR ','), ',', 1) AS latest_callback_status
+  FROM sales_rep_b2c_callback_events
+  WHERE withdrawal_id IS NOT NULL
+  GROUP BY withdrawal_id
+) e ON e.withdrawal_id = w.withdrawal_id
 ORDER BY w.requested_at;
 
 -- 2. Wallet balance versus complete transaction-ledger net.
