@@ -156,6 +156,30 @@ async function ensureHistoryTable(connection) {
   );
 }
 
+function assertMigrationSafety(item, source, env = process.env) {
+  const statements = splitSqlStatements(source);
+  const destructivePatterns = [
+    /^DROP\\s+(?:TABLE|DATABASE|SCHEMA)\\b/i,
+    /^TRUNCATE\\b/i,
+    /^DELETE\\s+FROM\\b/i,
+    /^REPLACE\\s+INTO\\b/i,
+    /^ALTER\\s+TABLE\\b[\\s\\S]*?\\bDROP\\s+(?:COLUMN|INDEX|KEY|FOREIGN|PRIMARY)\\b/i,
+    /^UPDATE\\s+[^;]+\\s+SET\\b[\\s\\S]*$/i
+  ];
+  const destructive = statements.filter(statement => destructivePatterns.some(pattern => {
+    if (!pattern.test(statement)) return false;
+    if (/^UPDATE\\b/i.test(statement) && /\\bWHERE\\b/i.test(statement)) return false;
+    return true;
+  }));
+  if (destructive.length && item.destructive !== true) {
+    throw new Error('Migration ' + item.file + ' contains destructive SQL but is not explicitly marked destructive in manifest.json.');
+  }
+  if (destructive.length && env.MIGRATIONS_ALLOW_DESTRUCTIVE !== 'true') {
+    throw new Error('Migration ' + item.file + ' requires MIGRATIONS_ALLOW_DESTRUCTIVE=true after explicit review and backup.');
+  }
+  return destructive.length;
+}
+
 async function run(command, options = {}) {
   if (!['status', 'plan', 'up'].includes(command)) {
     throw new Error('Usage: node scripts/migrate.js <status|plan|up>');
@@ -192,7 +216,7 @@ async function run(command, options = {}) {
     if (process.env.MIGRATIONS_ALLOW_APPLY !== 'true') {
       throw new Error('Migration execution requires MIGRATIONS_ALLOW_APPLY=true. Use "plan" first.');
     }
-    const [lockRows] = await connection.query('SELECT GET_LOCK(?, 10) AS acquired', [LOCK_NAME]);
+    if (state.pending.length === 0) {\n      console.log('[MIGRATIONS] Nothing to apply; database was not modified.');\n      return { ...state, applied };\n    }\n    const [lockRows] = await connection.query('SELECT GET_LOCK(?, 10) AS acquired', [LOCK_NAME]);
     lockAcquired = Number(lockRows[0].acquired) === 1;
     if (!lockAcquired) throw new Error('Could not acquire the database migration lock. Another migration process may be running.');
 
@@ -238,4 +262,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { loadManifest, checksumFile, splitSqlStatements, buildPoolConfig, compareState, run };
+module.exports = { loadManifest, checksumFile, splitSqlStatements, buildPoolConfig, compareState, assertMigrationSafety, run };
