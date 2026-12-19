@@ -10,11 +10,11 @@ const ENV_KEYS = [
   'MPESA_B2C_SECURITY_CREDENTIAL', 'MPESA_B2C_SHORTCODE'
 ];
 
-function withEnv(values, callback) {
+async function withEnv(values, callback) {
   const previous = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
   for (const key of ENV_KEYS) delete process.env[key];
   Object.assign(process.env, values);
-  try { return callback(); }
+  try { return await callback(); }
   finally {
     for (const key of ENV_KEYS) {
       if (previous[key] === undefined) delete process.env[key];
