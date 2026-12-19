@@ -27,6 +27,7 @@ function fakeB2cDb({ status = 'processing', balance = 900, conversationId = 'AG_
     totalWithdrawn: 0,
     reversalCredits: 0,
     receipt: null,
+    callbackPayload: null,
     lockCleared: false,
     commits: 0,
     rollbacks: 0,
@@ -86,7 +87,11 @@ function fakeB2cDb({ status = 'processing', balance = 900, conversationId = 'AG_
         return [matches ? [{ withdrawal_id: state.withdrawal.withdrawal_id }] : []];
       }
       if (sql.includes('UPDATE sales_rep_b2c_requests SET mpesa_receipt')) {
-        state.receipt = params[0];
+        if (sql.includes('callback_payload IS NULL') && state.callbackPayload !== null) {
+          return [{ affectedRows: 0 }];
+        }
+        state.receipt = params[0] || state.receipt;
+        state.callbackPayload = params[1];
         return [{ affectedRows: 1 }];
       }
       if (sql.includes("UPDATE wallet_withdrawals SET status = 'completed'")) {
@@ -158,6 +163,31 @@ test('B2C success callback completes withdrawal and records total withdrawn once
   assert.equal(fake.state.events.length, 1);
   assert.equal(fake.state.events[0].processing_status, 'processed');
   assert.equal(fake.state.events[0].withdrawal_id, 41);
+});
+
+test('conflicting duplicate callback cannot overwrite original receipt or settlement payload', async () => {
+  const fake = fakeB2cDb();
+  const firstPayload = resultPayload(0);
+  const first = response();
+  await paymentsRouter.handleB2cResult({ body: firstPayload, db: fake.db }, first);
+
+  const replayPayload = resultPayload(0, {
+    ResultParameters: {
+      ResultParameter: [{ Key: 'TransactionReceipt', Value: 'DIFFERENT_RECEIPT' }]
+    },
+    ResultDesc: 'Conflicting replay'
+  });
+  const replay = response();
+  await paymentsRouter.handleB2cResult({ body: replayPayload, db: fake.db }, replay);
+
+  assert.equal(first.statusCode, 200);
+  assert.equal(replay.statusCode, 200);
+  assert.equal(fake.state.receipt, 'QRS123456');
+  assert.equal(fake.state.callbackPayload, JSON.stringify(firstPayload));
+  assert.equal(fake.state.totalWithdrawn, 300);
+  assert.equal(fake.state.reversalCredits, 0);
+  assert.equal(fake.state.events.length, 2);
+  assert.equal(fake.state.events[1].processing_status, 'duplicate');
 });
 
 test('duplicate B2C success callback does not settle or credit total withdrawn twice', async () => {
