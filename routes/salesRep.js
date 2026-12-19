@@ -615,7 +615,7 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       'UPDATE sales_rep_withdrawal_idempotency SET withdrawal_id = ? WHERE rep_id = ? AND idempotency_key = ?',
       [withdrawalId, rep_id, idempotencyKey]
     );
-    originatorConversationId = `W${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`;
+    originatorConversationId = `W${crypto.randomBytes(9).toString('hex')}`;
     const newBalance = currentBalance - withdrawAmount;
     await conn.execute(
       'UPDATE rep_wallets SET balance = ? WHERE rep_id = ?',
