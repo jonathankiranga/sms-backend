@@ -6,7 +6,8 @@ const crypto = require('node:crypto');
 const {
   splitSqlStatements,
   compareState,
-  buildPoolConfig
+  buildPoolConfig,
+  assertMigrationSafety
 } = require('../scripts/migrate');
 
 test('SQL splitter preserves semicolons inside quoted strings and identifiers', () => {
@@ -73,4 +74,24 @@ test('database configuration accepts the existing DB_* environment contract', ()
   assert.equal(config.port, 3306);
   assert.equal(config.database, 'school_db');
   assert.equal(config.multipleStatements, false);
+});
+
+test('destructive migrations require an explicit manifest declaration and approval flag', () => {
+  const item = { version: '20261219000300', file: '20261219000300_cleanup.sql' };
+  assert.throws(
+    () => assertMigrationSafety(item, 'DELETE FROM students'),
+    /not explicitly marked destructive/
+  );
+  assert.throws(
+    () => assertMigrationSafety({ ...item, destructive: true }, 'DELETE FROM students', {}),
+    /MIGRATIONS_ALLOW_DESTRUCTIVE=true/
+  );
+  assert.equal(
+    assertMigrationSafety({ ...item, destructive: true }, 'DELETE FROM students', { MIGRATIONS_ALLOW_DESTRUCTIVE: 'true' }),
+    1
+  );
+  assert.equal(
+    assertMigrationSafety(item, 'UPDATE students SET archived = 1 WHERE student_id = 2', {}),
+    0
+  );
 });
