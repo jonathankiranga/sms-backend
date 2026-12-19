@@ -50,11 +50,12 @@ function fakeDb({ balance = 900, recentCompleted = false, activeLock = null } = 
       transactionSnapshot = null;
     },
     async rollback() {
-      state.rollbacks += 1;
+      const rollbackCount = state.rollbacks + 1;
       if (transactionSnapshot) {
         Object.assign(state, transactionSnapshot);
         transactionSnapshot = null;
       }
+      state.rollbacks = rollbackCount;
     },
     release() {},
     async execute(sql, params = []) {
