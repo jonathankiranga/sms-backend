@@ -233,9 +233,10 @@ async function runSqlChecks(connection, filePath, finalStatementIsInventory) {
 
 async function runMigrationsIfNeeded() {
   if ((process.env.RUN_MIGRATIONS || 'false').toLowerCase() !== 'true') {
-    console.log('[MIGRATION] Automatic migrations are disabled; API startup will continue without schema changes.');
+    console.log('[MIGRATION] Legacy startup migrations are disabled; use npm run migrate:status/plan/up.');
     return;
   }
+  throw new Error('RUN_MIGRATIONS is retired. Review npm run migrate:plan, then use the controlled npm run migrate:up command with explicit migration approval flags. No legacy scripts were executed.');
   if (process.env.NODE_ENV === 'production' && (process.env.MIGRATE_ALLOW_PROD || '').toLowerCase() !== 'true') {
     throw new Error('Set MIGRATE_ALLOW_PROD=true after taking a database backup, or explicitly set RUN_MIGRATIONS=false.');
   }
