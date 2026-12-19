@@ -454,7 +454,6 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
   const withdrawAmount = Math.round(parsedAmount * 100) / 100;
   if (!Number.isInteger(withdrawAmount)) return res.status(400).json({ error: 'M-Pesa B2C withdrawals must be whole Kenya shillings.' });
   const mpesa = require('../services/mpesa');
-  try { mpesa.validateB2cConfig(); } catch (configError) { return res.status(503).json({ error: configError.message }); }
   const targetPhone = String(mpesa_phone || phone || '').replace(/[\s+-]/g, '').replace(/^0/, '254');
   if (!/^254[17]\d{8}$/.test(targetPhone)) {
     return res.status(400).json({ error: 'Enter a valid Kenyan M-Pesa phone number (07..., 01... or 254...)' });
@@ -543,6 +542,16 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       } catch (replayError) {
         return res.status(replayError.statusCode || 500).json({ error: replayError.message });
       }
+    }
+
+    // Validate Daraja configuration only for a new request. An idempotent retry
+    // must still be able to retrieve the already-created withdrawal if config
+    // was changed or temporarily disabled after the original submission.
+    try {
+      mpesa.validateB2cConfig();
+    } catch (configError) {
+      await conn.rollback();
+      return res.status(503).json({ error: configError.message });
     }
 
     const [[globalLock]] = await conn.execute(
