@@ -24,6 +24,8 @@ SELECT
   e.last_callback_at,
   e.latest_callback_status,
   CASE
+    WHEN w.status = 'pending' AND COALESCE(t.debit_count, 0) = 0
+      THEN 'INFO: pending approval; no automatic debit expected'
     WHEN COALESCE(t.debit_count, 0) <> 1
       THEN 'ALERT: debit missing or duplicated'
     WHEN w.status = 'failed' AND COALESCE(t.reversal_count, 0) <> 1
