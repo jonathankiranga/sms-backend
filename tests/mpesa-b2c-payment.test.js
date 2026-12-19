@@ -57,12 +57,12 @@ test('B2C request uses the originator correlation ID persisted by its caller', a
         '254712345678',
         300,
         'WDR-41',
-        { originatorConversationId: 'ORG_PERSISTED_41' }
+        { originatorConversationId: 'ORGPERSISTED41' }
       );
       const request = requests.find(item => item.url.includes('/mpesa/b2c/'));
       assert.ok(request, 'B2C HTTP request should be made');
       const payload = JSON.parse(request.options.body);
-      assert.equal(payload.OriginatorConversationID, 'ORG_PERSISTED_41');
+      assert.equal(payload.OriginatorConversationID, 'ORGPERSISTED41');
       assert.equal(result.ConversationID, 'AG_TEST_001');
     } finally {
       global.fetch = originalFetch;
