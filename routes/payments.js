@@ -632,13 +632,10 @@ async function handleB2cResult(req, res) {
       `SELECT w.withdrawal_id, w.rep_id, w.amount, w.status
        FROM sales_rep_b2c_requests b
        JOIN wallet_withdrawals w ON w.withdrawal_id = b.withdrawal_id
-       WHERE ((? IS NOT NULL AND b.conversation_id = ?)
-          OR (? IS NOT NULL AND b.originator_conversation_id = ?))
-         AND (? IS NULL OR b.originator_conversation_id = ?)
-         AND (? IS NULL OR b.conversation_id IS NULL OR b.conversation_id = ?)
+       WHERE (? IS NOT NULL AND b.conversation_id = ?)
+          OR (? IS NOT NULL AND b.originator_conversation_id = ?)
        LIMIT 1 FOR UPDATE`,
-      [conversationId, conversationId, originatorId, originatorId,
-       originatorId, originatorId, conversationId, conversationId]
+      [conversationId, conversationId, originatorId, originatorId]
     );
     if (!matches.length) {
       await conn.rollback();
@@ -647,8 +644,8 @@ async function handleB2cResult(req, res) {
     }
     const withdrawal = matches[0];
     await conn.execute(
-      'UPDATE sales_rep_b2c_requests SET conversation_id = COALESCE(?, conversation_id), mpesa_receipt = COALESCE(?, mpesa_receipt), callback_payload = ? WHERE withdrawal_id = ?',
-      [conversationId, receipt, JSON.stringify(req.body), withdrawal.withdrawal_id]
+      'UPDATE sales_rep_b2c_requests SET mpesa_receipt = COALESCE(?, mpesa_receipt), callback_payload = ? WHERE withdrawal_id = ?',
+      [receipt, JSON.stringify(req.body), withdrawal.withdrawal_id]
     );
     if (withdrawal.status !== 'processing') {
       await conn.commit();

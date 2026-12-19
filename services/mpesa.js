@@ -273,7 +273,7 @@ function validateB2cConfig() {
   return getB2cCallbackUrls();
 }
 
-async function b2cPayment(phone, amount, occasion, options = {}) {
+async function b2cPayment(phone, amount, occasion) {
   const { resultUrl, timeoutUrl } = validateB2cConfig();
   const consumerKey = process.env.MPESA_CONSUMER_KEY;
   const consumerSecret = process.env.MPESA_CONSUMER_SECRET;
@@ -289,10 +289,6 @@ async function b2cPayment(phone, amount, occasion, options = {}) {
   }
 
   const token = await getAccessToken(consumerKey, consumerSecret, env);
-  const originatorConversationId = String(options.originatorConversationId || `W${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`);
-  if (!/^[A-Za-z0-9_-]{1,100}$/.test(originatorConversationId)) {
-    throw new Error('[MPESA B2C] Invalid OriginatorConversationID');
-  }
   let response;
   try {
     response = await fetch(`${getBaseUrl(env)}/mpesa/b2c/v3/paymentrequest`, {
@@ -300,7 +296,7 @@ async function b2cPayment(phone, amount, occasion, options = {}) {
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     signal: AbortSignal.timeout(20000),
     body: JSON.stringify({
-      OriginatorConversationID: originatorConversationId,
+      OriginatorConversationID: `W${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`,
       InitiatorName: initiatorName,
       SecurityCredential: securityCredential,
       CommandID: 'BusinessPayment',
@@ -322,20 +318,8 @@ async function b2cPayment(phone, amount, occasion, options = {}) {
   try { data = JSON.parse(body); }
   catch (_) { const error = new Error(`[MPESA B2C] Invalid response (${response.status}): ${body.slice(0, 300)}`); error.ambiguous = true; throw error; }
   if (!response.ok) {
-    const safaricomCode = String(data?.errorCode || data?.ResponseCode || '');
     const error = new Error(data?.errorMessage || data?.ResponseDescription || `[MPESA B2C] HTTP ${response.status}`);
     error.mpesaResponse = data;
-    error.httpStatus = response.status;
-    if (safaricomCode === '401.002.01' || /no apiproduct match found/i.test(error.message)) {
-      error.code = 'B2C_API_PRODUCT_NOT_ENABLED';
-      error.message = '[MPESA B2C] Daraja reports no matching API product. Check B2C product subscription and production approval in the Daraja application.';
-    } else if (/invalid initiator/i.test(error.message)) {
-      error.code = 'B2C_INVALID_INITIATOR';
-    } else if (/security credential/i.test(error.message)) {
-      error.code = 'B2C_INVALID_SECURITY_CREDENTIAL';
-    } else if (/shortcode|party.?a/i.test(error.message)) {
-      error.code = 'B2C_SHORTCODE_NOT_AUTHORIZED';
-    }
     throw error;
   }
   return data;
