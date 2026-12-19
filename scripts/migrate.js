@@ -210,13 +210,17 @@ async function run(command, options = {}) {
     for (const item of applied) console.log('  APPLIED ', item.version, item.filename, item.applied_at);
     if (command !== 'up') return { ...state, applied };
 
+    if (state.pending.length === 0) {
+      console.log('[MIGRATIONS] Nothing to apply; database was not modified.');
+      return { ...state, applied };
+    }
     if (process.env.NODE_ENV === 'production' && process.env.MIGRATIONS_ALLOW_PROD !== 'true') {
       throw new Error('Production migration execution requires MIGRATIONS_ALLOW_PROD=true after a verified backup.');
     }
     if (process.env.MIGRATIONS_ALLOW_APPLY !== 'true') {
       throw new Error('Migration execution requires MIGRATIONS_ALLOW_APPLY=true. Use "plan" first.');
     }
-    if (state.pending.length === 0) {\n      console.log('[MIGRATIONS] Nothing to apply; database was not modified.');\n      return { ...state, applied };\n    }\n    const [lockRows] = await connection.query('SELECT GET_LOCK(?, 10) AS acquired', [LOCK_NAME]);
+    const [lockRows] = await connection.query('SELECT GET_LOCK(?, 10) AS acquired', [LOCK_NAME]);
     lockAcquired = Number(lockRows[0].acquired) === 1;
     if (!lockAcquired) throw new Error('Could not acquire the database migration lock. Another migration process may be running.');
 
@@ -226,7 +230,9 @@ async function run(command, options = {}) {
     if (state.changed.length || state.unknown.length) throw new Error('Migration history changed while waiting for the lock; aborting.');
     for (const item of state.pending) {
       const filePath = path.join(MIGRATIONS_DIR, item.file);
-      const statements = splitSqlStatements(fs.readFileSync(filePath, 'utf8'));
+      const source = fs.readFileSync(filePath, 'utf8');
+      assertMigrationSafety(item, source);
+      const statements = splitSqlStatements(source);
       if (!statements.length) throw new Error('Migration contains no SQL statements: ' + item.file);
       const started = Date.now();
       console.log('[MIGRATIONS] Applying', item.version, item.file);
