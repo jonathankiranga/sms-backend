@@ -124,14 +124,14 @@ async function readApplied(connection) {
   return rows;
 }
 
-function compareState(registry, applied) {
+function compareState(registry, applied, checksumForFile = file => checksumFile(path.join(MIGRATIONS_DIR, file))) {
   const registeredByVersion = new Map(registry.map(item => [item.version, item]));
   const appliedByVersion = new Map(applied.map(item => [String(item.version), item]));
   const pending = [];
   const changed = [];
   const unknown = [];
   for (const item of registry) {
-    const checksum = checksumFile(path.join(MIGRATIONS_DIR, item.file));
+    const checksum = checksumForFile(item.file);
     const old = appliedByVersion.get(item.version);
     if (!old) pending.push({ ...item, checksum });
     else if (old.filename !== item.file || old.checksum !== checksum) {
