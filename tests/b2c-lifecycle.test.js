@@ -29,7 +29,8 @@ function fakeB2cDb({ status = 'processing', balance = 900, conversationId = 'AG_
     receipt: null,
     lockCleared: false,
     commits: 0,
-    rollbacks: 0
+    rollbacks: 0,
+    events: []
   };
 
   const connection = {
@@ -38,11 +39,51 @@ function fakeB2cDb({ status = 'processing', balance = 900, conversationId = 'AG_
     async rollback() { state.rollbacks += 1; },
     release() {},
     async execute(sql, params = []) {
+      if (sql.includes('INSERT INTO sales_rep_b2c_callback_events')) {
+        const event = {
+          event_id: state.events.length + 1,
+          event_type: params[0],
+          conversation_id: params[1],
+          originator_conversation_id: params[2],
+          result_code: params[3],
+          payload: params[4],
+          withdrawal_id: null,
+          processing_status: 'received'
+        };
+        state.events.push(event);
+        return [{ insertId: event.event_id, affectedRows: 1 }];
+      }
+      if (sql.includes('UPDATE sales_rep_b2c_callback_events') && sql.includes('SET processing_status = ?')) {
+        const [statusValue, withdrawalId, errorMessage, , eventId] = params;
+        const event = state.events.find(item => item.event_id === Number(eventId));
+        if (event) {
+          event.processing_status = statusValue;
+          event.withdrawal_id = withdrawalId || event.withdrawal_id;
+          event.error_message = errorMessage;
+        }
+        return [{ affectedRows: event ? 1 : 0 }];
+      }
+      if (sql.includes("UPDATE sales_rep_b2c_callback_events SET processing_status = 'duplicate'") ||
+          sql.includes("UPDATE sales_rep_b2c_callback_events SET processing_status = 'processed'")) {
+        const [withdrawalId, eventId] = params;
+        const event = state.events.find(item => item.event_id === Number(eventId));
+        if (event) {
+          event.processing_status = sql.includes("'duplicate'") ? 'duplicate' : 'processed';
+          event.withdrawal_id = withdrawalId;
+        }
+        return [{ affectedRows: event ? 1 : 0 }];
+      }
       if (sql.includes('SELECT w.withdrawal_id')) {
         const [conversation, , originator] = [params[0], params[1], params[2]];
         const matches = (conversation && conversation === state.withdrawal.conversation_id) ||
           (originator && originator === state.withdrawal.originator_conversation_id);
         return [matches ? [{ ...state.withdrawal }] : []];
+      }
+      if (sql.includes('SELECT withdrawal_id') && sql.includes('sales_rep_b2c_requests')) {
+        const [conversation, , originator] = [params[0], params[1], params[2]];
+        const matches = (conversation && conversation === state.withdrawal.conversation_id) ||
+          (originator && originator === state.withdrawal.originator_conversation_id);
+        return [matches ? [{ withdrawal_id: state.withdrawal.withdrawal_id }] : []];
       }
       if (sql.includes('UPDATE sales_rep_b2c_requests SET mpesa_receipt')) {
         state.receipt = params[0];
@@ -77,7 +118,13 @@ function fakeB2cDb({ status = 'processing', balance = 900, conversationId = 'AG_
     }
   };
 
-  return { state, db: { getConnection: async () => connection } };
+  return {
+    state,
+    db: {
+      getConnection: async () => connection,
+      execute: (sql, params) => connection.execute(sql, params)
+    }
+  };
 }
 
 function resultPayload(resultCode, overrides = {}) {
@@ -108,6 +155,9 @@ test('B2C success callback completes withdrawal and records total withdrawn once
   assert.equal(fake.state.reversalCredits, 0);
   assert.equal(fake.state.lockCleared, true);
   assert.equal(fake.state.commits, 1);
+  assert.equal(fake.state.events.length, 1);
+  assert.equal(fake.state.events[0].processing_status, 'processed');
+  assert.equal(fake.state.events[0].withdrawal_id, 41);
 });
 
 test('duplicate B2C success callback does not settle or credit total withdrawn twice', async () => {
@@ -120,6 +170,7 @@ test('duplicate B2C success callback does not settle or credit total withdrawn t
   assert.equal(fake.state.totalWithdrawn, 0);
   assert.equal(fake.state.reversalCredits, 0);
   assert.equal(fake.state.withdrawal.status, 'completed');
+  assert.equal(fake.state.events[0].processing_status, 'duplicate');
 });
 
 test('B2C failure callback reverses reserved funds and records one wallet credit', async () => {
@@ -134,9 +185,10 @@ test('B2C failure callback reverses reserved funds and records one wallet credit
   assert.equal(fake.state.reversalCredits, 1);
   assert.equal(fake.state.totalWithdrawn, 0);
   assert.equal(fake.state.lockCleared, true);
+  assert.equal(fake.state.events[0].processing_status, 'processed');
 });
 
-test('unknown B2C callback correlation is retryable and does not settle wallet', async () => {
+test('unknown B2C callback correlation is durably recorded and retryable', async () => {
   const fake = fakeB2cDb({ conversationId: 'OTHER', originatorId: 'OTHER_ORG', balance: 600 });
   const res = response();
 
@@ -149,19 +201,24 @@ test('unknown B2C callback correlation is retryable and does not settle wallet',
   assert.equal(fake.state.reversalCredits, 0);
   assert.equal(fake.state.commits, 0);
   assert.equal(fake.state.rollbacks, 1);
+  assert.equal(fake.state.events[0].processing_status, 'unmatched');
 });
 
-test('B2C queue timeout without final result retains funds and does not settle withdrawal', async () => {
+test('B2C queue timeout is durably recorded and retains reserved funds pending final result', async () => {
   const fake = fakeB2cDb({ balance: 600 });
   const res = response();
 
-  await paymentsRouter.handleB2cTimeout({ body: { Result: { ConversationID: 'AG_123' } }, db: fake.db }, res);
+  await paymentsRouter.handleB2cTimeout({ body: { Result: { ConversationID: 'AG_123', OriginatorConversationID: 'ORG_123' } }, db: fake.db }, res);
 
   assert.equal(res.statusCode, 200);
   assert.equal(fake.state.withdrawal.status, 'processing');
   assert.equal(fake.state.balance, 600);
   assert.equal(fake.state.totalWithdrawn, 0);
   assert.equal(fake.state.reversalCredits, 0);
+  assert.equal(fake.state.events.length, 1);
+  assert.equal(fake.state.events[0].event_type, 'timeout');
+  assert.equal(fake.state.events[0].processing_status, 'awaiting_result');
+  assert.equal(fake.state.events[0].withdrawal_id, 41);
 });
 
 test('callback arriving before Daraja response is correlated by persisted originator ID', async () => {
@@ -174,6 +231,7 @@ test('callback arriving before Daraja response is correlated by persisted origin
   assert.equal(fake.state.withdrawal.status, 'completed');
   assert.equal(fake.state.totalWithdrawn, 300);
   assert.equal(fake.state.receipt, 'QRS123456');
+  assert.equal(fake.state.events[0].processing_status, 'processed');
 });
 
 test('replayed B2C failure callback cannot issue a second wallet reversal', async () => {
@@ -189,4 +247,7 @@ test('replayed B2C failure callback cannot issue a second wallet reversal', asyn
   assert.equal(fake.state.withdrawal.status, 'failed');
   assert.equal(fake.state.balance, 900);
   assert.equal(fake.state.reversalCredits, 1);
+  assert.equal(fake.state.events.length, 2);
+  assert.equal(fake.state.events[0].processing_status, 'processed');
+  assert.equal(fake.state.events[1].processing_status, 'duplicate');
 });
