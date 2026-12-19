@@ -159,16 +159,16 @@ async function ensureHistoryTable(connection) {
 function assertMigrationSafety(item, source, env = process.env) {
   const statements = splitSqlStatements(source);
   const destructivePatterns = [
-    /^DROP\\s+(?:TABLE|DATABASE|SCHEMA)\\b/i,
-    /^TRUNCATE\\b/i,
-    /^DELETE\\s+FROM\\b/i,
-    /^REPLACE\\s+INTO\\b/i,
-    /^ALTER\\s+TABLE\\b[\\s\\S]*?\\bDROP\\s+(?:COLUMN|INDEX|KEY|FOREIGN|PRIMARY)\\b/i,
-    /^UPDATE\\s+[^;]+\\s+SET\\b[\\s\\S]*$/i
+    /^DROP\s+(?:TABLE|DATABASE|SCHEMA)\b/i,
+    /^TRUNCATE\b/i,
+    /^DELETE\s+FROM\b/i,
+    /^REPLACE\s+INTO\b/i,
+    /^ALTER\s+TABLE\b[\s\S]*?\bDROP\s+(?:COLUMN|INDEX|KEY|FOREIGN|PRIMARY)\b/i,
+    /^UPDATE\s+[^;]+\s+SET\b[\s\S]*$/i
   ];
   const destructive = statements.filter(statement => destructivePatterns.some(pattern => {
     if (!pattern.test(statement)) return false;
-    if (/^UPDATE\\b/i.test(statement) && /\\bWHERE\\b/i.test(statement)) return false;
+    if (/^UPDATE\b/i.test(statement) && /\bWHERE\b/i.test(statement)) return false;
     return true;
   }));
   if (destructive.length && item.destructive !== true) {
