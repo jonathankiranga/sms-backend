@@ -140,6 +140,8 @@ function renderText(replacements) {
   out += `This agreement is between the school (by its Headteacher) and ${TERMS.company_name}.\n`;
   out += `A parent subscription charge of KSh 200 per child per term applies to the Parent Subscription programme.\n`;
   out += `Exit from this agreement requires not less than 90 days' notice.\n\n`;
+  out += `Dear ${replacements.HEADTEACHER_NAME || 'School Head'},\\n`;
+  out += `This confirms your acceptance of the Headteacher Terms & Conditions for ${replacements.SCHOOL_NAME || 'your school'} on ${replacements.ACCEPTED_AT || ''}.\\n\\n`;
   for (const s of TERMS.sections) {
     out += `${s.heading}\n`;
     out += `${render(s.body, replacements).replace(/\n/g, `\n${pad}`)}\n\n`;
