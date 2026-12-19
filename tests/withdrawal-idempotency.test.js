@@ -33,7 +33,7 @@ test('replayed withdrawal returns the original withdrawal state without creating
   const db = {
     async execute(sql, params) {
       assert.match(sql, /sales_rep_withdrawal_idempotency/);
-      assert.deepEqual(params, [7, '6f1f9e5a-8b8a-4c89-a2f5-9d3d6f4b7c10']);
+      assert.deepEqual(params, ['REP000001', '6f1f9e5a-8b8a-4c89-a2f5-9d3d6f4b7c10']);
       return [[{
         request_hash: 'fingerprint',
         withdrawal_id: 41,
@@ -44,7 +44,7 @@ test('replayed withdrawal returns the original withdrawal state without creating
       }]];
     }
   };
-  const replay = await loadWithdrawalReplay(db, 7, '6f1f9e5a-8b8a-4c89-a2f5-9d3d6f4b7c10', 'fingerprint');
+  const replay = await loadWithdrawalReplay(db, 'REP000001', '6f1f9e5a-8b8a-4c89-a2f5-9d3d6f4b7c10', 'fingerprint');
   assert.equal(replay.statusCode, 202);
   assert.equal(replay.body.withdrawal_id, 41);
   assert.equal(replay.body.status, 'processing');
