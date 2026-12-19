@@ -163,3 +163,30 @@ test('B2C queue timeout without final result retains funds and does not settle w
   assert.equal(fake.state.totalWithdrawn, 0);
   assert.equal(fake.state.reversalCredits, 0);
 });
+
+test('callback arriving before Daraja response is correlated by persisted originator ID', async () => {
+  const fake = fakeB2cDb({ conversationId: null });
+  const res = response();
+
+  await paymentsRouter.handleB2cResult({ body: resultPayload(0), db: fake.db }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(fake.state.withdrawal.status, 'completed');
+  assert.equal(fake.state.totalWithdrawn, 300);
+  assert.equal(fake.state.receipt, 'QRS123456');
+});
+
+test('replayed B2C failure callback cannot issue a second wallet reversal', async () => {
+  const fake = fakeB2cDb({ balance: 600 });
+  const first = response();
+  await paymentsRouter.handleB2cResult({ body: resultPayload(1), db: fake.db }, first);
+
+  const second = response();
+  await paymentsRouter.handleB2cResult({ body: resultPayload(1), db: fake.db }, second);
+
+  assert.equal(first.statusCode, 200);
+  assert.equal(second.statusCode, 200);
+  assert.equal(fake.state.withdrawal.status, 'failed');
+  assert.equal(fake.state.balance, 900);
+  assert.equal(fake.state.reversalCredits, 1);
+});
