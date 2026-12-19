@@ -721,10 +721,8 @@ async function handleB2cResult(req, res, eventType = 'result') {
       return res.status(503).json({ ResultCode: 1, ResultDesc: 'Withdrawal correlation conflict; retry callback' });
     }
 
-    await conn.execute(
-      'UPDATE sales_rep_b2c_requests SET mpesa_receipt = COALESCE(?, mpesa_receipt), callback_payload = ? WHERE withdrawal_id = ?',
-      [receipt, JSON.stringify(req.body), withdrawal.withdrawal_id]
-    );
+    // A replay is audit evidence in its own callback-event row. Never let it
+    // overwrite the first callback payload or receipt attached to the withdrawal.
     if (withdrawal.status !== 'processing') {
       await conn.execute(
         "UPDATE sales_rep_b2c_callback_events SET processing_status = 'duplicate', withdrawal_id = ?, error_message = NULL, processed_at = NOW() WHERE event_id = ?",
@@ -733,6 +731,12 @@ async function handleB2cResult(req, res, eventType = 'result') {
       await conn.commit();
       return res.status(200).json({ ResultCode: 0, ResultDesc: 'Duplicate B2C result acknowledged' });
     }
+
+    // Persist the first final callback as the immutable settlement evidence.
+    await conn.execute(
+      'UPDATE sales_rep_b2c_requests SET mpesa_receipt = COALESCE(?, mpesa_receipt), callback_payload = ? WHERE withdrawal_id = ? AND callback_payload IS NULL',
+      [receipt, JSON.stringify(req.body), withdrawal.withdrawal_id]
+    );
 
     if (resultCode === 0) {
       await conn.execute(
