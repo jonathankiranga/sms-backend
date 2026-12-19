@@ -461,6 +461,7 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
 
   const conn = await req.db.getConnection();
   let withdrawalId = null;
+  let originatorConversationId = null;
   let committed = false;
   try {
     // Limits are database-backed so an administrator can change them without deployment.
@@ -556,6 +557,7 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       [rep_id, withdrawAmount, targetPhone, `WDR-${Date.now()}-${rep_id}`]
     );
     withdrawalId = created.insertId;
+    originatorConversationId = `W${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`;
     const newBalance = currentBalance - withdrawAmount;
     await conn.execute(
       'UPDATE rep_wallets SET balance = ? WHERE rep_id = ?',
@@ -569,13 +571,19 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       'UPDATE sales_rep_withdrawal_lock SET withdrawal_id = ? WHERE lock_id = 1',
       [withdrawalId]
     );
+    // Persist the callback correlation before contacting Daraja. A result callback
+    // may arrive before the synchronous request response reaches this process.
+    await conn.execute(
+      'INSERT INTO sales_rep_b2c_requests (withdrawal_id, originator_conversation_id) VALUES (?, ?)',
+      [withdrawalId, originatorConversationId]
+    );
     await conn.commit();
     committed = true;
 
     // The funds and global lock remain held until Safaricom returns the final Result callback.
     let result;
     try {
-      result = await mpesa.b2cPayment(targetPhone, withdrawAmount, `WDR-${withdrawalId}`);
+      result = await mpesa.b2cPayment(targetPhone, withdrawAmount, `WDR-${withdrawalId}`, { originatorConversationId });
     } catch (requestError) {
       if (requestError.mpesaResponse) {
         result = requestError.mpesaResponse;
@@ -657,9 +665,19 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
     }
 
     await conn.beginTransaction();
+    if (String(result.OriginatorConversationID) !== originatorConversationId) {
+      console.error('[B2C WITHDRAWAL CORRELATION MISMATCH]', withdrawalId);
+      return res.status(202).json({
+        withdrawal_id: withdrawalId,
+        amount: withdrawAmount,
+        balance_after: newBalance,
+        status: 'processing',
+        message: 'M-Pesa accepted the request but returned an unexpected correlation identifier. Funds remain reserved for reconciliation.'
+      });
+    }
     await conn.execute(
-      'INSERT INTO sales_rep_b2c_requests (withdrawal_id, originator_conversation_id, conversation_id) VALUES (?, ?, ?)',
-      [withdrawalId, result.OriginatorConversationID, result.ConversationID]
+      'UPDATE sales_rep_b2c_requests SET conversation_id = ? WHERE withdrawal_id = ? AND originator_conversation_id = ?',
+      [result.ConversationID, withdrawalId, originatorConversationId]
     );
     await conn.execute(
       'UPDATE wallet_withdrawals SET mpesa_reference = ? WHERE withdrawal_id = ?',
