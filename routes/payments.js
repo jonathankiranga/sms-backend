@@ -735,7 +735,7 @@ async function handleB2cResult(req, res, eventType = 'result') {
         originalResultCode = null;
       }
       const originalReceipt = withdrawal.mpesa_receipt ? String(withdrawal.mpesa_receipt) : null;
-      const conflictingReplay = originalResultCode !== resultCode ||
+      const conflictingReplay = (originalResultCode !== null && originalResultCode !== resultCode) ||
         (originalReceipt && receipt && originalReceipt !== receipt);
       await updateB2cCallbackEvent(
         db,
