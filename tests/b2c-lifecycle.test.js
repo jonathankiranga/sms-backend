@@ -21,7 +21,9 @@ function fakeB2cDb({ status = 'processing', balance = 900, conversationId = 'AG_
       amount: 300,
       status,
       conversation_id: conversationId,
-      originator_conversation_id: originatorId
+      originator_conversation_id: originatorId,
+      mpesa_receipt: null,
+      callback_payload: null
     },
     balance,
     totalWithdrawn: 0,
@@ -92,6 +94,8 @@ function fakeB2cDb({ status = 'processing', balance = 900, conversationId = 'AG_
         }
         state.receipt = params[0] || state.receipt;
         state.callbackPayload = params[1];
+        state.withdrawal.mpesa_receipt = params[0] || state.withdrawal.mpesa_receipt;
+        state.withdrawal.callback_payload = params[1];
         return [{ affectedRows: 1 }];
       }
       if (sql.includes("UPDATE wallet_withdrawals SET status = 'completed'")) {
