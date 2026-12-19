@@ -687,15 +687,24 @@ router.post('/wallet/withdraw', requireSalesRepAuth, async (req, res) => {
       [result.ConversationID, withdrawalId]
     );
     await conn.commit();
+    // A callback can settle the withdrawal before the Daraja request response
+    // returns. Report the committed state rather than always claiming processing.
+    const [[latestWithdrawal]] = await conn.execute(
+      'SELECT status FROM wallet_withdrawals WHERE withdrawal_id = ?',
+      [withdrawalId]
+    );
+    const latestStatus = latestWithdrawal?.status || 'processing';
 
     return res.status(202).json({
       withdrawal_id: withdrawalId,
       amount: withdrawAmount,
       balance_after: newBalance,
       mpesa_phone: targetPhone,
-      status: 'processing',
+      status: latestStatus,
       conversation_id: result.ConversationID,
-      message: `KSh ${withdrawAmount.toLocaleString()} payout submitted to M-Pesa. The wallet will update when Safaricom confirms payment.`
+      message: latestStatus === 'completed'
+        ? `KSh ${withdrawAmount.toLocaleString()} payout has been confirmed by M-Pesa.`
+        : `KSh ${withdrawAmount.toLocaleString()} payout submitted to M-Pesa. The wallet will update when Safaricom confirms payment.`
     });
   } catch (err) {
     if (!committed) {
