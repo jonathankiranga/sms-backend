@@ -7,13 +7,12 @@ const { validateB2cConfig } = require('../services/mpesa');
 const keys = [
   'NODE_ENV',
   'MPESA_ENV',
+  'BASE_URL',
   'MPESA_CONSUMER_KEY',
   'MPESA_CONSUMER_SECRET',
   'MPESA_B2C_INITIATOR_NAME',
   'MPESA_B2C_SECURITY_CREDENTIAL',
-  'MPESA_B2C_SHORTCODE',
-  'MPESA_B2C_RESULT_URL',
-  'MPESA_B2C_TIMEOUT_URL'
+  'MPESA_B2C_SHORTCODE'
 ];
 
 function withB2cEnv(values, fn) {
@@ -29,34 +28,34 @@ function withB2cEnv(values, fn) {
   }
 }
 
+const validSandboxConfig = {
+  NODE_ENV: 'test',
+  MPESA_ENV: 'sandbox',
+  BASE_URL: 'https://api.example.com',
+  MPESA_CONSUMER_KEY: 'key',
+  MPESA_CONSUMER_SECRET: 'secret',
+  MPESA_B2C_INITIATOR_NAME: 'initiator',
+  MPESA_B2C_SECURITY_CREDENTIAL: 'encrypted',
+  MPESA_B2C_SHORTCODE: '600000'
+};
+
 test('B2C configuration rejects missing credentials', () => {
   withB2cEnv({ MPESA_ENV: 'sandbox' }, () => {
     assert.throws(() => validateB2cConfig(), /Missing configuration/);
   });
 });
 
-test('B2C configuration accepts complete sandbox credentials and HTTPS callbacks', () => {
-  withB2cEnv({
-    MPESA_ENV: 'sandbox',
-    MPESA_CONSUMER_KEY: 'key',
-    MPESA_CONSUMER_SECRET: 'secret',
-    MPESA_B2C_INITIATOR_NAME: 'initiator',
-    MPESA_B2C_SECURITY_CREDENTIAL: 'encrypted',
-    MPESA_B2C_SHORTCODE: '600000',
-    MPESA_B2C_RESULT_URL: 'https://api.example.com/v1/payments/b2c/result',
-    MPESA_B2C_TIMEOUT_URL: 'https://api.example.com/v1/payments/b2c/timeout'
-  }, () => assert.doesNotThrow(() => validateB2cConfig()));
+test('B2C configuration accepts complete sandbox credentials and derives HTTPS callbacks from BASE_URL', () => {
+  withB2cEnv(validSandboxConfig, () => {
+    assert.deepEqual(validateB2cConfig(), {
+      resultUrl: 'https://api.example.com/v1/payments/b2c/result',
+      timeoutUrl: 'https://api.example.com/v1/payments/b2c/timeout'
+    });
+  });
 });
 
-test('B2C configuration rejects non-HTTPS callback URLs', () => {
-  withB2cEnv({
-    MPESA_ENV: 'sandbox',
-    MPESA_CONSUMER_KEY: 'key',
-    MPESA_CONSUMER_SECRET: 'secret',
-    MPESA_B2C_INITIATOR_NAME: 'initiator',
-    MPESA_B2C_SECURITY_CREDENTIAL: 'encrypted',
-    MPESA_B2C_SHORTCODE: '600000',
-    MPESA_B2C_RESULT_URL: 'http://api.example.com/result',
-    MPESA_B2C_TIMEOUT_URL: 'https://api.example.com/timeout'
-  }, () => assert.throws(() => validateB2cConfig(), /must use HTTPS/));
+test('B2C configuration rejects a non-HTTPS BASE_URL', () => {
+  withB2cEnv({ ...validSandboxConfig, BASE_URL: 'http://api.example.com' }, () => {
+    assert.throws(() => validateB2cConfig(), /BASE_URL must use HTTPS/);
+  });
 });
