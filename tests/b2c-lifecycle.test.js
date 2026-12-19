@@ -187,7 +187,8 @@ test('conflicting duplicate callback cannot overwrite original receipt or settle
   assert.equal(fake.state.totalWithdrawn, 300);
   assert.equal(fake.state.reversalCredits, 0);
   assert.equal(fake.state.events.length, 2);
-  assert.equal(fake.state.events[1].processing_status, 'duplicate');
+  assert.equal(fake.state.events[1].processing_status, 'ambiguous');
+  assert.match(fake.state.events[1].error_message, /Conflicting replay/);
 });
 
 test('duplicate B2C success callback does not settle or credit total withdrawn twice', async () => {
